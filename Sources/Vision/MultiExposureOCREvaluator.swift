@@ -136,7 +136,7 @@ enum MultiExposureOCREvaluator {
                 let header = "--- Exposure \(String(format: "%.1f", bias)) EV ---"
                 record.additionalOCR = (record.additionalOCR == nil)
                     ? "\(header)\n\(altRec.rawOCR)"
-                    : "\(record.additionalOCR!)\n\(header)\n\(altRec.rawOCR)"
+                    : "\(record.additionalOCR ?? "")\n\(header)\n\(altRec.rawOCR)"
             }
 
             for field in nonDateImportantFields {

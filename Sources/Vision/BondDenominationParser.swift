@@ -331,8 +331,7 @@ func extractDenominationReading(_ lines: [OCRLine], series: String, treatAsCorne
         return value == "10" && !fromWords
     }
 
-    if wordsDisagree {
-        let preferred = strongWord.first!.value
+    if wordsDisagree, let preferred = strongWord.first?.value {
         return FieldReading(value: preferred, confidence: "uncertain", source: "words-disagree")
     }
     if !wordValue.isEmpty && !cornerValue.isEmpty {

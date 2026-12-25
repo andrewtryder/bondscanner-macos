@@ -68,7 +68,7 @@ final class ReviewWindowController: NSWindowController, NSWindowDelegate, Review
     private func setupLayout() {
         guard let win = window else { return }
 
-        let content = NSView(frame: win.contentView!.bounds)
+        let content = NSView(frame: win.contentLayoutRect)
         content.autoresizingMask = [.width, .height]
         win.contentView = content
 

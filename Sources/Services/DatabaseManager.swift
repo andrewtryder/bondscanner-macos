@@ -50,8 +50,15 @@ final class DatabaseManager {
         _shared = manager
     }
 
+    private static func memoryURL() throws -> URL {
+        guard let url = URL(string: "file::memory:") else {
+            throw DatabaseError.openFailed("Invalid in-memory database URL")
+        }
+        return url
+    }
+
     static func inMemory() throws -> DatabaseManager {
-        try DatabaseManager(url: URL(string: "file::memory:")!, inMemory: true)
+        try DatabaseManager(url: memoryURL(), inMemory: true)
     }
 
     @discardableResult
@@ -100,7 +107,7 @@ final class DatabaseManager {
     init(url: URL = databaseURL, inMemory: Bool = false) throws {
         let resolvedInMemory = inMemory || url.path == ":memory:" || url.absoluteString == "file::memory:" || url.absoluteString == "sqlite::memory:"
         self.isInMemory = resolvedInMemory
-        self.currentURL = resolvedInMemory ? URL(string: "file::memory:")! : url
+        self.currentURL = resolvedInMemory ? try Self.memoryURL() : url
 
         if !resolvedInMemory {
             if isProductionStorageProtected(destination: url) {

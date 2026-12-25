@@ -133,7 +133,7 @@ extension BondScannerApp {
                              styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         panel.title = "Settings"
         panel.isReleasedWhenClosed = false
-        let content = panel.contentView!
+        guard let content = panel.contentView else { return }
 
         // Section 1: Collection Storage
         let heading = NSTextField(labelWithString: "Collection Storage")

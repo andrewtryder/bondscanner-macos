@@ -495,7 +495,7 @@ extension ReviewCoordinator {
             if !ocrRec.rawOCR.isEmpty, !latest.rawOCR.contains(ocrRec.rawOCR.prefix(40)) {
                 latest.additionalOCR = (latest.additionalOCR == nil)
                     ? ocrRec.rawOCR
-                    : "\(latest.additionalOCR!)\n---\n\(ocrRec.rawOCR)"
+                    : "\(latest.additionalOCR ?? "")\n---\n\(ocrRec.rawOCR)"
             }
 
             latest.revision = (latest.revision ?? 1) + 1

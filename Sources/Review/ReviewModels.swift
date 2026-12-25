@@ -2,7 +2,7 @@ import Foundation
 
 /// Versioned, review-only output from the on-device model. None of these values are
 /// treated as verified facts until the reviewer saves an explicit edit.
-struct BondAIAnalysis: Codable, Equatable {
+struct BondAIAnalysis: Codable, Sendable, Equatable {
     static let currentPromptVersion = "bond-review-v1"
     var recordID: String
     var recordRevision: Int
@@ -14,7 +14,7 @@ struct BondAIAnalysis: Codable, Equatable {
     var summary: String
     var failureKind: String?
 
-    enum Status: String, Codable { case ready, abstained, unavailable, failed, cancelled }
+    enum Status: String, Sendable, Codable { case ready, abstained, unavailable, failed, cancelled }
 
     var isCurrentForRecord: Bool {
         recordRevision >= 0 && promptVersion == Self.currentPromptVersion && status == .ready ||
@@ -22,8 +22,8 @@ struct BondAIAnalysis: Codable, Equatable {
     }
 }
 
-struct BondAISuggestion: Codable, Equatable, Identifiable {
-    enum Assessment: String, Codable, CaseIterable { case strongEvidence, conflictingEvidence, insufficientEvidence }
+struct BondAISuggestion: Codable, Sendable, Equatable, Identifiable {
+    enum Assessment: String, Sendable, Codable, CaseIterable { case strongEvidence, conflictingEvidence, insufficientEvidence }
     var id: String {
         field
     }

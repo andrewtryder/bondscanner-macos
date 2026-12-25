@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/platform-macOS%2014.0%2B-blue" alt="macOS 14.0+">
-  <img src="https://img.shields.io/badge/swift-5.9%2B-orange" alt="Swift 5.9+">
+  <img src="https://img.shields.io/badge/platform-macOS%2026.0%2B-blue" alt="macOS 26.0+">
+  <img src="https://img.shields.io/badge/swift-6.4%2B-orange" alt="Swift 6.4+">
   <img src="https://img.shields.io/badge/privacy-100%25%20On--Device-success" alt="100% On-Device Privacy">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License">
 </p>
@@ -50,7 +50,9 @@ Using Apple's Vision framework and continuous camera feeds (webcam or iPhone Con
 ## Quick Start & Installation
 
 ### Requirements
-- **Operating System**: macOS 14.0 (Sonoma) or macOS 15.0+ (Sequoia)
+- **Operating System**: macOS Tahoe 26 or later
+- **Build tools** — Xcode 27 or later with the macOS 27 SDK and Swift 6.4. Both build paths use Swift 5 language mode with complete concurrency checking.
+- **Local AI** — Optional text review on eligible Macs running macOS 26+, with image attachments on 27+ when available. Vision OCR and manual review work without the model.
 - **Architecture**: Apple Silicon (M1/M2/M3/M4) or Intel Mac
 - **Camera**: Built-in Mac camera, USB document camera / webcam, or an iPhone with Continuity Camera
 

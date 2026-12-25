@@ -1,5 +1,6 @@
 # SwiftFormat Configuration
---swiftversion 5.0
+--swiftversion 6.4
+--language-mode 5
 --exclude .build,build,local-fixtures,scripts
 --indent 4
 --allman false

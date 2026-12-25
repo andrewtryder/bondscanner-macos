@@ -19,3 +19,9 @@ disabled_rules:
   - statement_position       # Formatting handled primarily by SwiftFormat
   - trailing_comma           # Formatting handled primarily by SwiftFormat
   - opening_brace            # Formatting handled primarily by SwiftFormat
+
+opt_in_rules:
+  - force_unwrapping
+  - implicitly_unwrapped_optional
+  - empty_count
+  - first_where
