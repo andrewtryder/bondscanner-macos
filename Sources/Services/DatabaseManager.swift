@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import SQLite3
 
 let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -44,47 +45,46 @@ enum DatabaseError: Error, LocalizedError, Equatable {
 final class DatabaseManager {
     static let schemaVersion: Int32 = 1
 
-    private static var _shared: DatabaseManager?
+    // Lock only the registry. Each connection retains its recursive transaction
+    // lock, including backup/restore, and is never declared Sendable.
+    private static let registry = OSAllocatedUnfairLock<DatabaseManager?>(uncheckedState: nil)
 
     static func setSharedInstance(_ manager: DatabaseManager?) {
-        _shared = manager
+        registry.withLockUnchecked { $0 = manager }
+    }
+
+    private static func memoryURL() throws -> URL {
+        guard let url = URL(string: "file::memory:") else {
+            throw DatabaseError.openFailed("Invalid in-memory database URL")
+        }
+        return url
     }
 
     static func inMemory() throws -> DatabaseManager {
-        try DatabaseManager(url: URL(string: "file::memory:")!, inMemory: true)
+        try DatabaseManager(url: memoryURL(), inMemory: true)
     }
 
     @discardableResult
     static func initializeShared(url: URL = databaseURL) throws -> DatabaseManager {
         let manager = try DatabaseManager(url: url)
-        _shared = manager
+        registry.withLockUnchecked { $0 = manager }
         return manager
     }
 
     static var shared: DatabaseManager {
-        if let existing = _shared {
-            return existing
-        }
-        if isTestModeActive {
+        registry.withLockUnchecked { current in
+            if let current { return current }
             do {
-                let manager = try DatabaseManager.inMemory()
-                _shared = manager
+                let manager = try isTestModeActive ? inMemory() : DatabaseManager(url: databaseURL)
+                current = manager
                 return manager
             } catch {
-                fatalError("Failed to initialize test-mode in-memory database: \(error.localizedDescription)")
+                fatalError("Unable to initialize SQLite: \(error.localizedDescription)")
             }
-        }
-        do {
-            let manager = try DatabaseManager(url: databaseURL)
-            _shared = manager
-            return manager
-        } catch {
-            ScanLog.shared.write("database primary init failed: \(error.localizedDescription)")
-            fatalError("Unrecoverable SQLite database failure: \(error.localizedDescription)")
         }
     }
 
-    private(set) var currentURL: URL
+    let currentURL: URL
     let isInMemory: Bool
     var db: OpaquePointer?
     let lock = NSRecursiveLock()
@@ -100,7 +100,7 @@ final class DatabaseManager {
     init(url: URL = databaseURL, inMemory: Bool = false) throws {
         let resolvedInMemory = inMemory || url.path == ":memory:" || url.absoluteString == "file::memory:" || url.absoluteString == "sqlite::memory:"
         self.isInMemory = resolvedInMemory
-        self.currentURL = resolvedInMemory ? URL(string: "file::memory:")! : url
+        self.currentURL = resolvedInMemory ? try Self.memoryURL() : url
 
         if !resolvedInMemory {
             if isProductionStorageProtected(destination: url) {

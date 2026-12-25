@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 func sanitizeCSV(_ value: String) -> String {
     // Prevent spreadsheet formula injection from untrusted OCR strings.
@@ -46,93 +47,84 @@ func exportJSON(_ records: [BondRecord], to url: URL = recordsURL) throws {
 
 // MARK: - Automatic Mirror Exports (Debounced Live Sync & Serialized Flush)
 
-final class ExportConfiguration {
+final class ExportConfiguration: Sendable {
     static let shared = ExportConfiguration()
-    private let lock = NSLock()
-    private var customRecordsURL: URL?
-    private var customCSVURL: URL?
+    private let custom = Mutex<(records: URL?, csv: URL?)>((nil, nil))
 
-    var recordsURL: URL {
-        lock.lock()
-        defer { lock.unlock() }
-        return customRecordsURL ?? recordsURLDefault
+    var destinations: (records: URL, csv: URL) {
+        let pair = custom.withLock { $0 }
+        return (pair.records ?? recordsURLDefault, pair.csv ?? csvURLDefault)
     }
 
-    var csvURL: URL {
-        lock.lock()
-        defer { lock.unlock() }
-        return customCSVURL ?? csvURLDefault
-    }
+    var recordsURL: URL { destinations.records }
+    var csvURL: URL { destinations.csv }
 
     func setCustomDestinations(records: URL?, csv: URL?) {
-        lock.lock()
-        defer { lock.unlock() }
-        customRecordsURL = records
-        customCSVURL = csv
+        custom.withLock { $0 = (records, csv) }
     }
 
     func resetToDefaults() {
-        lock.lock()
-        defer { lock.unlock() }
-        customRecordsURL = nil
-        customCSVURL = nil
+        setCustomDestinations(records: nil, csv: nil)
     }
 }
 
 /// Serializes and coordinates mirror exports (JSON + CSV).
 /// Enforces single-threaded disk writes, debounces rapid successive updates,
 /// prevents stale snapshots from overwriting newer writes, and executes flushes synchronously.
-final class ExportCoordinator {
+final class ExportCoordinator: Sendable {
     static let shared = ExportCoordinator()
 
     private let syncQueue = DispatchQueue(label: "bondscanner.export-sync", qos: .utility)
-    private let lock = NSLock()
-    private var pendingWorkItem: DispatchWorkItem?
-    private var currentScheduledVersion: UInt64 = 0
-    private var lastCompletedVersion: UInt64 = 0
+    private struct Schedule: Sendable {
+        var version: UInt64 = 0
+        var pending: Task<Void, Never>?
+    }
+
+    private let scheduleState = Mutex(Schedule())
+
+    /// Serialize user exports with mirror writes, including when the chosen
+    /// destination is the collection's live CSV.
+    func export(_ records: [BondRecord], to destination: URL) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            syncQueue.async {
+                continuation.resume(with: Result { try exportCSV(records, to: destination) })
+            }
+        }
+    }
 
     func schedule(records: [BondRecord], delay: TimeInterval = 0.35) {
-        lock.lock()
-        currentScheduledVersion += 1
-        let version = currentScheduledVersion
-        pendingWorkItem?.cancel()
-        let snapshot = records
-
-        let item = DispatchWorkItem { [weak self] in
-            guard let self = self else { return }
-            self.lock.lock()
-            if version <= self.lastCompletedVersion {
-                self.lock.unlock()
-                return
+        let targets = ExportConfiguration.shared.destinations
+        scheduleState.withLock { state in
+            state.version &+= 1
+            let version = state.version
+            state.pending?.cancel()
+            state.pending = Task(priority: .utility) { [weak self] in
+                do { try await Task.sleep(for: .seconds(max(0, delay))) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                syncQueue.async {
+                    guard self.scheduleState.withLock({ $0.version == version }) else { return }
+                    self.performExport(snapshot: records, version: version, targets: targets, logPrefix: "automatic export")
+                }
             }
-            self.lock.unlock()
-
-            self.performExport(snapshot: snapshot, version: version, logPrefix: "automatic export")
         }
-
-        pendingWorkItem = item
-        lock.unlock()
-
-        syncQueue.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
     func flush(records: [BondRecord]) {
-        lock.lock()
-        currentScheduledVersion += 1
-        let version = currentScheduledVersion
-        pendingWorkItem?.cancel()
-        pendingWorkItem = nil
-        let snapshot = records
-        lock.unlock()
-
+        let targets = ExportConfiguration.shared.destinations
+        let version = scheduleState.withLock { state in
+            state.version &+= 1
+            state.pending?.cancel()
+            state.pending = nil
+            return state.version
+        }
         syncQueue.sync {
-            self.performExport(snapshot: snapshot, version: version, logPrefix: "flush export")
+            guard scheduleState.withLock({ $0.version == version }) else { return }
+            performExport(snapshot: records, version: version, targets: targets, logPrefix: "flush export")
         }
     }
 
-    private func performExport(snapshot: [BondRecord], version: UInt64, logPrefix: String) {
-        let destRecordsURL = ExportConfiguration.shared.recordsURL
-        let destCSVURL = ExportConfiguration.shared.csvURL
+    private func performExport(snapshot: [BondRecord], version: UInt64, targets: (records: URL, csv: URL), logPrefix: String) {
+        let (destRecordsURL, destCSVURL) = targets
         guard !isProductionStorageProtected(destination: destRecordsURL),
               !isProductionStorageProtected(destination: destCSVURL)
         else {
@@ -142,11 +134,6 @@ final class ExportCoordinator {
         do {
             try exportJSON(snapshot, to: destRecordsURL)
             try exportCSV(snapshot, to: destCSVURL)
-            lock.lock()
-            if version > lastCompletedVersion {
-                lastCompletedVersion = version
-            }
-            lock.unlock()
             ScanLog.shared.write("\(logPrefix) synced count=\(snapshot.count) version=\(version)")
         } catch {
             ScanLog.shared.write("\(logPrefix) failed: \(error.localizedDescription)")

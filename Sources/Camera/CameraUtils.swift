@@ -27,12 +27,7 @@ func formatDimensions(_ format: AVCaptureDevice.Format) -> CMVideoDimensions {
 }
 
 func videoCaptureDevices() -> [AVCaptureDevice] {
-    var types: [AVCaptureDevice.DeviceType] = [.builtInWideAngleCamera]
-    if #available(macOS 14.0, *) {
-        types.append(.external)
-    } else {
-        types.append(AVCaptureDevice.DeviceType(rawValue: "AVCaptureDeviceTypeExternalUnknown"))
-    }
+    let types: [AVCaptureDevice.DeviceType] = [.builtInWideAngleCamera, .external, .continuityCamera]
     let discovery = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: .unspecified)
     return discovery.devices
 }
@@ -189,11 +184,59 @@ func estimatedMegabitsPerSecond(width: Int, height: Int, fps: Double, bytesPerPi
 }
 
 func largestSupportedPhotoDimensions(for format: AVCaptureDevice.Format) -> CMVideoDimensions? {
-    if #available(macOS 13.0, *) {
-        let supported = format.supportedMaxPhotoDimensions
-        return supported.max { a, b in
-            Int(a.width) * Int(a.height) < Int(b.width) * Int(b.height)
-        }
+    format.supportedMaxPhotoDimensions.max { a, b in
+        Int(a.width) * Int(a.height) < Int(b.width) * Int(b.height)
     }
-    return nil
+}
+
+@discardableResult
+func bondScanTry(_ description: String, _ work: @escaping () -> Void) -> Bool {
+    var error: NSError?
+    let ok = BondScanTry(work, &error)
+    if !ok {
+        let detail = error?.localizedDescription ?? "Objective-C exception"
+        ScanLog.shared.write("\(description) failed: \(detail); will fall back rather than abort")
+    }
+    return ok
+}
+
+/// Only drop resolution while configuring an input. Mid-scan power changes
+/// adjust cadence without renegotiating still-photo dimensions.
+struct CapturePolicy: Equatable, Sendable {
+    let constrained: Bool
+    let critical: Bool
+
+    init(thermal: ProcessInfo.ThermalState, lowPower: Bool) {
+        critical = thermal == .critical
+        constrained = lowPower || thermal == .serious || thermal == .critical
+    }
+
+    static var current: Self {
+        let process = ProcessInfo.processInfo
+        return Self(thermal: process.thermalState, lowPower: process.isLowPowerModeEnabled)
+    }
+
+    func fps(width: Int32, height: Int32) -> Double {
+        let normal = desiredFPSForFormatDimensions(width, height)
+        return min(normal, critical ? 8 : constrained ? 15 : 30)
+    }
+
+    func analysisInterval(fast: Bool) -> TimeInterval {
+        max(fast ? 0.25 : 0.55, critical ? 1 : constrained ? 0.5 : 0)
+    }
+
+    func preferredFormat(_ formats: [AVCaptureDevice.Format]) -> AVCaptureDevice.Format? {
+        if constrained, let smaller = selectBestCaptureFormat(from: formats.filter({
+            let size = formatDimensions($0)
+            return size.width <= 1920 && size.height <= 1080
+        })) {
+            return smaller
+        }
+        return selectBestCaptureFormat(from: formats)
+    }
+}
+
+@concurrent
+func discoverWebcams() async -> [WebcamDescriptor] {
+    videoCaptureDevices().map { WebcamResolver.makeDescriptor(from: $0) }
 }

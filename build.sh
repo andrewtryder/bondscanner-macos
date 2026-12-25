@@ -91,7 +91,7 @@ fi
 mkdir -p "$ROOT/build"
 set +e
 xcrun clang -c "$OBJC_SRC" -o "$OBJC_OBJ" -fobjc-arc -fmodules \
-    -mmacosx-version-min=13.0 >"$TMPLOG" 2>&1
+    -mmacosx-version-min=26.0 >"$TMPLOG" 2>&1
 CLANG_STATUS=$?
 if [[ $CLANG_STATUS -ne 0 ]]; then
     set -e
@@ -100,7 +100,7 @@ if [[ $CLANG_STATUS -ne 0 ]]; then
     sed -n '1,100p' "$SUMMARY" >&2
     exit 1
 fi
-xcrun swiftc -swift-version 5 -o "$EXEC" \
+xcrun swiftc -swift-version 5 -strict-concurrency=complete -target "$(uname -m)-apple-macosx26.0" -o "$EXEC" \
     -import-objc-header "$OBJC_HDR" \
     -framework AppKit -framework AVFoundation -framework Vision \
     -framework CoreImage -framework CoreMedia -framework CoreVideo \

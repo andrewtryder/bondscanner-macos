@@ -415,111 +415,96 @@ extension ReviewCoordinator {
         }
         let root = customOutputRoot ?? outputRoot
         let url = root.appendingPathComponent(photoRel)
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            throw ReviewError.photoFileNotFound("Photo file does not exist at \(url.path)")
-        }
-
-        guard let cgImg = cgImageFromFile(url) else {
-            throw ReviewError.ocrFailed("Could not decode photograph image")
-        }
-
         let targetId = record.id
-
-        // Run OCR on background utility thread
-        let ocrResult: OCRResult = await Task.detached(priority: .userInitiated) {
-            scanImage(cgImg)
-        }.value
-
-        return try await MainActor.run {
-            // Retrieve latest record from in-memory collection (optimistic concurrency)
-            guard var latest = self.allRecords.first(where: { $0.id == targetId }) else {
-                throw ReviewError.recordNotFound(targetId)
-            }
-
-            var suggestions: [String: String] = [:]
-            let confirmed = Set(latest.userConfirmedFields ?? [])
-            let ocrRec = ocrResult.record
-
-            let fields: [(key: String, ocrVal: String, currVal: String)] = [
-                ("series", ocrRec.series, latest.series),
-                ("serial", ocrRec.serial, latest.serial),
-                ("denomination", ocrRec.denomination, latest.denomination),
-                ("issueMonth", ocrRec.issueMonth, latest.issueMonth),
-                ("issueYear", ocrRec.issueYear, latest.issueYear),
-                ("owner", ocrRec.owner, latest.owner),
-                ("secondName", ocrRec.secondName, latest.secondName),
-                ("address", ocrRec.address, latest.address),
-                ("issuingAgent", ocrRec.issuingAgent, latest.issuingAgent),
-                ("datingStamp", ocrRec.datingStamp, latest.datingStamp),
-            ]
-
-            for item in fields {
-                guard !item.ocrVal.isEmpty else { continue }
-                // If user edited this field in active draft, NEVER overwrite: present as suggestion if different
-                if let userEdit = userActiveEdits[item.key] {
-                    if item.ocrVal != userEdit {
-                        suggestions[item.key] = item.ocrVal
-                    }
-                    continue
-                }
-
-                if confirmed.contains(item.key) {
-                    // If user confirmed, do NOT overwrite, but provide as suggestion if different
-                    if item.ocrVal != item.currVal {
-                        suggestions[item.key] = item.ocrVal
-                    }
-                } else {
-                    // Not confirmed: apply newly scanned value if it was empty or uncertain
-                    if item.currVal.isEmpty || (latest.fieldConfidence?[item.key] ?? "") == "uncertain" {
-                        switch item.key {
-                        case "series": latest.series = item.ocrVal
-                        case "serial": latest.serial = item.ocrVal
-                        case "denomination": latest.denomination = item.ocrVal
-                        case "issueMonth": latest.issueMonth = item.ocrVal
-                        case "issueYear": latest.issueYear = item.ocrVal
-                        case "owner": latest.owner = item.ocrVal
-                        case "secondName": latest.secondName = item.ocrVal
-                        case "address": latest.address = item.ocrVal
-                        case "issuingAgent": latest.issuingAgent = item.ocrVal
-                        case "datingStamp": latest.datingStamp = item.ocrVal
-                        default: break
-                        }
-                    } else if item.ocrVal != item.currVal {
-                        // Conflicting with existing value: provide as suggestion
-                        suggestions[item.key] = item.ocrVal
-                    }
-                }
-            }
-
-            // Merge raw OCR if new content was discovered
-            if !ocrRec.rawOCR.isEmpty, !latest.rawOCR.contains(ocrRec.rawOCR.prefix(40)) {
-                latest.additionalOCR = (latest.additionalOCR == nil)
-                    ? ocrRec.rawOCR
-                    : "\(latest.additionalOCR!)\n---\n\(ocrRec.rawOCR)"
-            }
-
-            latest.revision = (latest.revision ?? 1) + 1
-            applyRequiredStatus(&latest)
-
-            // Persist the proposed snapshot before publishing it.  A failed write leaves
-            // both the displayed record and retry source untouched.
-            guard let idx = self.allRecords.firstIndex(where: { $0.id == latest.id }) else {
-                throw ReviewError.recordNotFound(latest.id)
-            }
-            var proposed = self.allRecords
-            proposed[idx] = latest
-            try saveRecordLive(latest, allRecords: proposed, sortOrder: idx)
-            self.allRecords = proposed
-
-            self.recalculateQueue()
-            self.delegate?.reviewCoordinator(self, didUpdateRecords: self.allRecords)
-
-            // Selection safety: ONLY update if current selection is STILL on this record, without wiping unsaved edits
-            if self.currentRecordId == latest.id {
-                self.delegate?.reviewCoordinator(self, didUpdateSelectedRecord: latest)
-            }
-            return (latest, suggestions)
+        let ocrRec = try await ocrService.reprocess(url)
+        try Task.checkCancellation()
+        // Retrieve latest record from in-memory collection (optimistic concurrency)
+        guard var latest = self.allRecords.first(where: { $0.id == targetId }) else {
+            throw ReviewError.recordNotFound(targetId)
         }
+
+        var suggestions: [String: String] = [:]
+        let confirmed = Set(latest.userConfirmedFields ?? [])
+
+        let fields: [(key: String, ocrVal: String, currVal: String)] = [
+            ("series", ocrRec.series, latest.series),
+            ("serial", ocrRec.serial, latest.serial),
+            ("denomination", ocrRec.denomination, latest.denomination),
+            ("issueMonth", ocrRec.issueMonth, latest.issueMonth),
+            ("issueYear", ocrRec.issueYear, latest.issueYear),
+            ("owner", ocrRec.owner, latest.owner),
+            ("secondName", ocrRec.secondName, latest.secondName),
+            ("address", ocrRec.address, latest.address),
+            ("issuingAgent", ocrRec.issuingAgent, latest.issuingAgent),
+            ("datingStamp", ocrRec.datingStamp, latest.datingStamp),
+        ]
+
+        for item in fields {
+            guard !item.ocrVal.isEmpty else { continue }
+            // If user edited this field in active draft, NEVER overwrite: present as suggestion if different
+            if let userEdit = userActiveEdits[item.key] {
+                if item.ocrVal != userEdit {
+                    suggestions[item.key] = item.ocrVal
+                }
+                continue
+            }
+
+            if confirmed.contains(item.key) {
+                // If user confirmed, do NOT overwrite, but provide as suggestion if different
+                if item.ocrVal != item.currVal {
+                    suggestions[item.key] = item.ocrVal
+                }
+            } else {
+                // Not confirmed: apply newly scanned value if it was empty or uncertain
+                if item.currVal.isEmpty || (latest.fieldConfidence?[item.key] ?? "") == "uncertain" {
+                    switch item.key {
+                    case "series": latest.series = item.ocrVal
+                    case "serial": latest.serial = item.ocrVal
+                    case "denomination": latest.denomination = item.ocrVal
+                    case "issueMonth": latest.issueMonth = item.ocrVal
+                    case "issueYear": latest.issueYear = item.ocrVal
+                    case "owner": latest.owner = item.ocrVal
+                    case "secondName": latest.secondName = item.ocrVal
+                    case "address": latest.address = item.ocrVal
+                    case "issuingAgent": latest.issuingAgent = item.ocrVal
+                    case "datingStamp": latest.datingStamp = item.ocrVal
+                    default: break
+                    }
+                } else if item.ocrVal != item.currVal {
+                    // Conflicting with existing value: provide as suggestion
+                    suggestions[item.key] = item.ocrVal
+                }
+            }
+        }
+
+        // Merge raw OCR if new content was discovered
+        if !ocrRec.rawOCR.isEmpty, !latest.rawOCR.contains(ocrRec.rawOCR.prefix(40)) {
+            latest.additionalOCR = (latest.additionalOCR == nil)
+                ? ocrRec.rawOCR
+                : "\(latest.additionalOCR ?? "")\n---\n\(ocrRec.rawOCR)"
+        }
+
+        latest.revision = (latest.revision ?? 1) + 1
+        applyRequiredStatus(&latest)
+
+        // Persist the proposed snapshot before publishing it.  A failed write leaves
+        // both the displayed record and retry source untouched.
+        guard let idx = self.allRecords.firstIndex(where: { $0.id == latest.id }) else {
+            throw ReviewError.recordNotFound(latest.id)
+        }
+        var proposed = self.allRecords
+        proposed[idx] = latest
+        try saveRecordLive(latest, allRecords: proposed, sortOrder: idx)
+        self.allRecords = proposed
+
+        self.recalculateQueue()
+        self.delegate?.reviewCoordinator(self, didUpdateRecords: self.allRecords)
+
+        // Selection safety: ONLY update if current selection is STILL on this record, without wiping unsaved edits
+        if self.currentRecordId == latest.id {
+            self.delegate?.reviewCoordinator(self, didUpdateSelectedRecord: latest)
+        }
+        return (latest, suggestions)
     }
 
     // MARK: - Deleting Record

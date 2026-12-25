@@ -1,8 +1,9 @@
 import CoreGraphics
 import Foundation
+import Synchronization
 
 /// Represents a single captured photo within an exposure sequence.
-struct CapturedExposure {
+struct CapturedExposure: Sendable {
     let biasEV: Float
     let image: CGImage
     let jpegBytes: Data?
@@ -34,27 +35,26 @@ struct CapturedExposure {
 }
 
 /// A coordinated capture transaction that safely manages single or multi-exposure capture.
-final class CaptureTransaction {
+final class CaptureTransaction: Sendable {
     let id: UUID
     let requestedAt: TimeInterval
     let automatic: Bool
     let targetBiases: [Float]
     let deviceUniqueID: String?
     let sessionGeneration: UInt64
-    private let lock = NSLock()
-    private var _capturedExposures: [CapturedExposure] = []
-    private var _isCancelled: Bool = false
+    private struct State: Sendable {
+        var exposures: [CapturedExposure] = []
+        var cancelled = false
+    }
+
+    private let state = Mutex(State())
 
     var capturedExposures: [CapturedExposure] {
-        lock.lock()
-        defer { lock.unlock() }
-        return _capturedExposures
+        state.withLock { $0.exposures }
     }
 
     var isCancelled: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return _isCancelled
+        state.withLock { $0.cancelled }
     }
 
     init(
@@ -74,43 +74,35 @@ final class CaptureTransaction {
     }
 
     func addExposure(_ exposure: CapturedExposure) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !_isCancelled else { return }
-        _capturedExposures.append(exposure)
+        state.withLock {
+            guard !$0.cancelled else { return }
+            $0.exposures.append(exposure)
+        }
     }
 
     func replaceExposures(_ exposures: [CapturedExposure]) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !_isCancelled else { return }
-        _capturedExposures = exposures
+        state.withLock {
+            guard !$0.cancelled else { return }
+            $0.exposures = exposures
+        }
     }
 
     func cancel() {
-        lock.lock()
-        defer { lock.unlock() }
-        _isCancelled = true
+        state.withLock { $0.cancelled = true }
     }
 
     var isComplete: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return _isCancelled || _capturedExposures.count >= targetBiases.count
+        state.withLock { $0.cancelled || $0.exposures.count >= targetBiases.count }
     }
 
     var baselineExposure: CapturedExposure? {
-        lock.lock()
-        defer { lock.unlock() }
-        return _capturedExposures.first(where: \.isBaseline) ?? _capturedExposures.first
+        state.withLock { $0.exposures.first(where: \.isBaseline) ?? $0.exposures.first }
     }
 
     /// Returns only the exposures that exhibit genuinely distinct luminance compared to the baseline.
     /// If no bracketed exposure differs from the baseline by at least `minDifference`, returns only the baseline.
     func acceptedDistinctExposures(minDifference: Float = 0.02) -> [CapturedExposure] {
-        lock.lock()
-        let snapshot = _capturedExposures
-        lock.unlock()
+        let snapshot = capturedExposures
         guard let baseline = snapshot.first(where: \.isBaseline) ?? snapshot.first else {
             return []
         }

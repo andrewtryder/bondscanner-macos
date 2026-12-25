@@ -1,0 +1,46 @@
+name: macOS build and test
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Generate Xcode project
+        run: |
+          xcodebuild -version
+          xcrun swiftc --version
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate --spec project.yml
+
+      - name: Build Release
+        run: |
+          xcodebuild -quiet -project BondScanner.xcodeproj -scheme BondScanner \
+            -configuration Release -destination 'generic/platform=macOS' build
+
+      - name: Run standard XCTest suite
+        run: |
+          xcodebuild -quiet -project BondScanner.xcodeproj -scheme BondScanner \
+            -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO \
+            -resultBundlePath "$RUNNER_TEMP/tests.xcresult" test
+          xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/tests.xcresult" \
+            | jq -e '{totalTestCount, passedTests, failedTests, skippedTests} | select(.passedTests > 0 and .failedTests == 0)'

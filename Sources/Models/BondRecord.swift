@@ -1,6 +1,6 @@
 import Foundation
 
-struct BondRecord: Codable, Equatable {
+struct BondRecord: Codable, Equatable, Sendable {
     var id: String
     var capturedAt: String
     var series: String

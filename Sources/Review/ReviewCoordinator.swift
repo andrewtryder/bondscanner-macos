@@ -9,6 +9,7 @@ import Vision
 
 enum ReviewError: Error, LocalizedError, Equatable {
     case conflictingConfirmedValues(field: String, primaryValue: String, candidateValue: String)
+    case staleAnalysis
     case recordNotFound(String)
     case photoFileNotFound(String)
     case ocrFailed(String)
@@ -17,6 +18,7 @@ enum ReviewError: Error, LocalizedError, Equatable {
         switch self {
         case let .conflictingConfirmedValues(field, prim, cand):
             return "Conflicting confirmed values for '\(field)': primary has '\(prim)', candidate has '\(cand)'. Please explicitly select which value to retain."
+        case .staleAnalysis: return "The record changed during analysis. Run analysis again to refresh suggestions."
         case let .recordNotFound(id):
             return "Record with ID '\(id)' was not found."
         case let .photoFileNotFound(path):
@@ -27,6 +29,7 @@ enum ReviewError: Error, LocalizedError, Equatable {
     }
 }
 
+@MainActor
 protocol ReviewCoordinatorDelegate: AnyObject {
     func reviewCoordinator(_ coordinator: ReviewCoordinator, didUpdateRecords records: [BondRecord])
     func reviewCoordinator(_ coordinator: ReviewCoordinator, didSelectRecord record: BondRecord?)
@@ -43,6 +46,7 @@ extension ReviewCoordinatorDelegate {
 /// Central coordinator for the Bond Review and Correction workflow.
 /// Manages review filtering, durable SQLite persistence, atomic duplicate resolution,
 /// photo caching, and selection stability across background OCR operations.
+@MainActor
 final class ReviewCoordinator {
     weak var delegate: ReviewCoordinatorDelegate?
 
@@ -58,8 +62,7 @@ final class ReviewCoordinator {
     private var initialSessionQueueCount: Int = 0
     var reviewedInSessionCount: Int = 0
 
-    /// High performance image cache for smooth queue navigation
-    private let imageCache = NSCache<NSString, NSImage>()
+    let ocrService: any PhotoRecognizing
     let customOutputRoot: URL?
     private let aiAnalyzer: any BondAIAnalyzing
     private var aiQueuedIDs: [String] = []
@@ -76,8 +79,8 @@ final class ReviewCoordinator {
 
     private static let automaticAIKey = "automaticOnDeviceBondAIReview"
 
-    init(records: [BondRecord] = [], outputRoot: URL? = nil, aiAnalyzer: any BondAIAnalyzing = LocalBondAIAnalyzer()) {
-        imageCache.countLimit = 15
+    init(records: [BondRecord] = [], outputRoot: URL? = nil, aiAnalyzer: any BondAIAnalyzing = LocalBondAIAnalyzer(), ocrService: any PhotoRecognizing = PhotoRecognizer()) {
+        self.ocrService = ocrService
         self.allRecords = records
         self.customOutputRoot = outputRoot
         self.aiAnalyzer = aiAnalyzer
@@ -98,11 +101,11 @@ final class ReviewCoordinator {
         set { UserDefaults.standard.set(newValue, forKey: automaticAIKey) }
     }
 
-    static var localModelAvailable: Bool {
+    nonisolated static var localModelAvailable: Bool {
         localModelAvailability == .available
     }
 
-    static var localModelAvailability: LocalModelAvailability {
+    nonisolated static var localModelAvailability: LocalModelAvailability {
         #if canImport(FoundationModels)
             if #available(macOS 26.0, *) {
                 switch SystemLanguageModel.default.availability {
@@ -125,16 +128,8 @@ final class ReviewCoordinator {
 
     /// Shared production policy used by the queue and private benchmark. A complete
     /// record can still need review because of unresolved validation/duplicate reasons.
-    static func isAutomaticallyReviewEligible(_ record: BondRecord) -> Bool {
+    nonisolated static func isAutomaticallyReviewEligible(_ record: BondRecord) -> Bool {
         record.status == "REVIEW" && !(requiredFieldsComplete(record) && (record.reviewReasons ?? []).isEmpty)
-    }
-
-    private func runOnMain(_ work: @escaping () -> Void) {
-        if Thread.isMainThread {
-            work()
-        } else {
-            DispatchQueue.main.async(execute: work)
-        }
     }
 
     func analyzeRecordWithAI(record: BondRecord) async throws -> BondAIAnalysis {
@@ -142,105 +137,88 @@ final class ReviewCoordinator {
         let root = customOutputRoot ?? outputRoot
         let imageURL = root.appendingPathComponent(photo)
         let analysis = await aiAnalyzer.analyze(record: record, imageURL: imageURL)
-        await MainActor.run {
-            if let idx = allRecords.firstIndex(where: { $0.id == record.id }) {
-                var updated = allRecords[idx]
-                updated.aiAnalysis = analysis
-                var proposed = allRecords
-                proposed[idx] = updated
-                try? saveRecordLive(updated, allRecords: proposed, sortOrder: idx)
-                allRecords = proposed
-                switch analysis.status {
-                case .ready: aiCompleted += 1
-                case .abstained, .unavailable: aiAbstained += 1
-                default: aiFailed += 1
-                }
-                recalculateQueue()
-                delegate?.reviewCoordinator(self, didUpdateRecords: allRecords)
-                if currentRecordId == record.id {
-                    delegate?.reviewCoordinator(self, didUpdateSelectedRecord: updated)
-                }
-            }
+        try Task.checkCancellation()
+        guard let idx = allRecords.firstIndex(where: { $0.id == record.id }) else {
+            throw ReviewError.recordNotFound(record.id)
+        }
+        guard (allRecords[idx].revision ?? 0) == (record.revision ?? 0),
+              analysis.recordID == record.id, analysis.recordRevision == (record.revision ?? 0)
+        else { throw ReviewError.staleAnalysis }
+        var updated = allRecords[idx]
+        updated.aiAnalysis = analysis
+        var proposed = allRecords
+        proposed[idx] = updated
+        try saveRecordLive(updated, allRecords: proposed, sortOrder: idx)
+        allRecords = proposed
+        switch analysis.status {
+        case .ready: aiCompleted += 1
+        case .abstained, .unavailable: aiAbstained += 1
+        default: aiFailed += 1
+        }
+        recalculateQueue()
+        delegate?.reviewCoordinator(self, didUpdateRecords: allRecords)
+        if currentRecordId == record.id {
+            delegate?.reviewCoordinator(self, didUpdateSelectedRecord: updated)
         }
         return analysis
     }
 
     func enqueueAIReview(recordID: String, force: Bool = false) {
-        runOnMain { [weak self] in
-            guard let self, let record = self.allRecords.first(where: { $0.id == recordID }), record.status == "REVIEW", force || !self.hasCurrentAIAnalysis(record) else { return }
-            let photo = record.sourcePhoto.isEmpty ? record.photo : record.sourcePhoto
-            let root = self.customOutputRoot ?? outputRoot
-            guard !photo.isEmpty, FileManager.default.fileExists(atPath: root.appendingPathComponent(photo).path), !self.aiQueuedIDs.contains(recordID) else { return }
-            self.aiQueuedIDs.append(recordID)
-            self.persistAIQueue()
-            self.startNextAIJobIfPossible()
-        }
+        guard let record = allRecords.first(where: { $0.id == recordID }), record.status == "REVIEW", force || !hasCurrentAIAnalysis(record) else { return }
+        let photo = record.sourcePhoto.isEmpty ? record.photo : record.sourcePhoto
+        let root = customOutputRoot ?? outputRoot
+        guard !photo.isEmpty, FileManager.default.fileExists(atPath: root.appendingPathComponent(photo).path), !aiQueuedIDs.contains(recordID) else { return }
+        aiQueuedIDs.append(recordID)
+        persistAIQueue()
+        startNextAIJobIfPossible()
     }
 
     func analyzeExistingReviews() {
-        runOnMain { [weak self] in
-            guard let self else { return }
-            for record in self.allRecords where record.status == "REVIEW" && !self.hasCurrentAIAnalysis(record) {
-                self.enqueueAIReview(recordID: record.id)
-            }
+        for record in allRecords where record.status == "REVIEW" && !hasCurrentAIAnalysis(record) {
+            enqueueAIReview(recordID: record.id)
         }
     }
 
     func pauseAIReview() {
-        runOnMain { [weak self] in
-            guard let self else { return }
-            self.aiPaused = true
-            self.persistAIQueue()
-        }
+        aiPaused = true
+        persistAIQueue()
     }
 
     func resumeAIReview() {
-        runOnMain { [weak self] in
-            guard let self else { return }
-            self.aiPaused = false
-            self.persistAIQueue()
-            self.startNextAIJobIfPossible()
-        }
+        aiPaused = false
+        persistAIQueue()
+        startNextAIJobIfPossible()
     }
 
     /// OCR/capture owns responsiveness.  This is intentionally non-persistent: a
     /// foreground workload should defer new inference, never leave the queue paused.
     func setAIBackgroundWorkDeferred(_ deferred: Bool) {
-        runOnMain { [weak self] in
-            guard let self else { return }
-            self.aiDeferredForForegroundWork = deferred
-            if !deferred {
-                self.startNextAIJobIfPossible()
-            }
+        aiDeferredForForegroundWork = deferred
+        if !deferred {
+            startNextAIJobIfPossible()
         }
     }
 
     func cancelAIReview() {
-        runOnMain { [weak self] in
-            guard let self else { return }
-            self.aiTask?.cancel()
-            self.aiTask = nil
-            self.aiActiveID = nil
-            self.aiActiveToken = nil
-            self.aiQueuedIDs.removeAll()
-            self.aiPaused = false
-            self.persistAIQueue()
-        }
+        aiTask?.cancel()
+        aiTask = nil
+        aiActiveID = nil
+        aiActiveToken = nil
+        aiQueuedIDs.removeAll()
+        aiPaused = false
+        persistAIQueue()
     }
 
     func cancelAIReview(for recordID: String) {
-        runOnMain { [weak self] in
-            guard let self else { return }
-            if self.aiActiveID == recordID {
-                self.aiTask?.cancel()
-                self.aiTask = nil
-                self.aiActiveID = nil
-                self.aiActiveToken = nil
-                self.startNextAIJobIfPossible()
-            }
-            self.aiQueuedIDs.removeAll(where: { $0 == recordID })
-            self.persistAIQueue()
+        if aiActiveID == recordID {
+            aiTask?.cancel()
+            aiTask = nil
+            aiActiveID = nil
+            aiActiveToken = nil
+            startNextAIJobIfPossible()
         }
+        aiQueuedIDs.removeAll(where: { $0 == recordID })
+        persistAIQueue()
     }
 
     var aiProgressText: String {
@@ -273,32 +251,30 @@ final class ReviewCoordinator {
         let imageURL = root.appendingPathComponent(photo)
         let revision = record.revision ?? 0
         aiTask = Task { [weak self, aiAnalyzer] in
-            guard let self else { return }
             let analysis = await aiAnalyzer.analyze(record: record, imageURL: imageURL)
-            await MainActor.run {
-                guard self.aiActiveToken == token else { return }
-                defer { self.finishAIJob(token: token, id: id) }
-                guard !Task.isCancelled,
-                      let index = self.allRecords.firstIndex(where: { $0.id == id }) else { return }
-                // A human/OCR change, status transition, or malformed envelope during
-                // inference makes output stale; never publish it.
-                guard self.allRecords[index].status == "REVIEW",
-                      (self.allRecords[index].revision ?? 0) == revision,
-                      analysis.recordID == id,
-                      analysis.recordRevision == revision else { return }
-                var latest = self.allRecords[index]
-                latest.aiAnalysis = analysis
-                var proposed = self.allRecords
-                proposed[index] = latest
-                // Database is authoritative: do not expose an AI result until it is durable.
-                do { try saveRecordLive(latest, allRecords: proposed, sortOrder: index) }
-                catch { self.aiFailed += 1; return }
-                self.allRecords = proposed
-                switch analysis.status { case .ready: self.aiCompleted += 1; case .abstained, .unavailable: self.aiAbstained += 1; default: self.aiFailed += 1 }
-                self.delegate?.reviewCoordinator(self, didUpdateRecords: self.allRecords)
-                if self.currentRecordId == id {
-                    self.delegate?.reviewCoordinator(self, didUpdateSelectedRecord: latest)
-                }
+            guard let self else { return }
+            guard self.aiActiveToken == token else { return }
+            defer { self.finishAIJob(token: token, id: id) }
+            guard !Task.isCancelled,
+                  let index = self.allRecords.firstIndex(where: { $0.id == id }) else { return }
+            // A human/OCR change, status transition, or malformed envelope during
+            // inference makes output stale; never publish it.
+            guard self.allRecords[index].status == "REVIEW",
+                  (self.allRecords[index].revision ?? 0) == revision,
+                  analysis.recordID == id,
+                  analysis.recordRevision == revision else { return }
+            var latest = self.allRecords[index]
+            latest.aiAnalysis = analysis
+            var proposed = self.allRecords
+            proposed[index] = latest
+            // Database is authoritative: do not expose an AI result until it is durable.
+            do { try saveRecordLive(latest, allRecords: proposed, sortOrder: index) }
+            catch { self.aiFailed += 1; return }
+            self.allRecords = proposed
+            switch analysis.status { case .ready: self.aiCompleted += 1; case .abstained, .unavailable: self.aiAbstained += 1; default: self.aiFailed += 1 }
+            self.delegate?.reviewCoordinator(self, didUpdateRecords: self.allRecords)
+            if self.currentRecordId == id {
+                self.delegate?.reviewCoordinator(self, didUpdateSelectedRecord: latest)
             }
         }
     }
@@ -377,7 +353,6 @@ final class ReviewCoordinator {
         guard allRecords.contains(where: { $0.id == id }) else { return }
         currentRecordId = id
         delegate?.reviewCoordinator(self, didSelectRecord: currentRecord)
-        preloadAdjacentPhotos()
     }
 
     func nextRecord() -> BondRecord? {
@@ -436,43 +411,5 @@ final class ReviewCoordinator {
             }
         }
         return nil
-    }
-
-    // MARK: - Image Caching
-
-    func loadImage(relativePath: String) -> NSImage? {
-        guard !relativePath.isEmpty else { return nil }
-        let key = relativePath as NSString
-        if let cached = imageCache.object(forKey: key) {
-            return cached
-        }
-
-        let root = customOutputRoot ?? outputRoot
-        let fileURL = root.appendingPathComponent(relativePath)
-        guard FileManager.default.fileExists(atPath: fileURL.path), let img = NSImage(contentsOf: fileURL) else { return nil }
-
-        imageCache.setObject(img, forKey: key)
-        return img
-    }
-
-    private func preloadAdjacentPhotos() {
-        guard let currentId = currentRecordId,
-              let idx = queueRecordIds.firstIndex(of: currentId) else { return }
-
-        let pathsToLoad: [String] = [idx - 1, idx + 1].compactMap { nIdx in
-            guard nIdx >= 0, nIdx < queueRecordIds.count else { return nil }
-            let id = queueRecordIds[nIdx]
-            guard let rec = allRecords.first(where: { $0.id == id }) else { return nil }
-            let path = rec.photo.isEmpty ? rec.sourcePhoto : rec.photo
-            return path.isEmpty ? nil : path
-        }
-        guard !pathsToLoad.isEmpty else { return }
-
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            guard let self = self else { return }
-            for path in pathsToLoad {
-                _ = self.loadImage(relativePath: path)
-            }
-        }
     }
 }

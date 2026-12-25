@@ -148,6 +148,7 @@ final class ReviewPhotoView: NSView {
     }
 
     func setImages(original: NSImage?, processed: NSImage?) {
+        loupeView.sourceImage = nil
         self.originalImage = original
         self.processedImage = processed
         self.showingProcessed = false
@@ -158,6 +159,14 @@ final class ReviewPhotoView: NSView {
         togglePhotoBtn.title = "Photo: Original"
 
         displayActiveImage(fitInitially: true)
+    }
+
+    /// Keep the existing pan, rotation and scale when replacing a thumbnail.
+    func refineImages(original: NSImage?, processed: NSImage?) {
+        if let original { originalImage = original }
+        if let processed { processedImage = processed }
+        loupeView.sourceImage = activeImage
+        displayActiveImage()
     }
 
     private var activeImage: NSImage? {

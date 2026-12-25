@@ -422,6 +422,7 @@ final class DataSafetyAndRetentionTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: customLogURL.path))
     }
 
+    @MainActor
     func testApplicationLifecycleDoesNotTouchProduction() {
         let fakeProdRoot = tempDir.appendingPathComponent("fake_prod_lifecycle", isDirectory: true)
         StorageConfiguration.shared.setCustomProductionRoot(fakeProdRoot)
@@ -542,6 +543,7 @@ final class DataSafetyAndRetentionTests: XCTestCase {
         XCTAssertEqual(loaded?.associatedPhotos, [relPhoto2])
     }
 
+    @MainActor
     func testManualDuplicateMergePreservesAllPhotographs() throws {
         let (_, relPhoto1) = createDummyImageFile(named: "target.jpg")
         let (_, relPhoto2) = createDummyImageFile(named: "dup.jpg")
@@ -1381,5 +1383,39 @@ final class DataSafetyAndRetentionTests: XCTestCase {
         ]
         let reading = extractIssueDateReading(stampLines, series: "EE")
         XCTAssertTrue(reading.value.isEmpty || !reading.isHigh, "Dating stamp line must not produce high confidence issue date")
+    }
+
+    func testStartupReadsExistingWALCollectionWithoutRewritingRows() async throws {
+        let stored = makeRecord(id: "startup")
+        let db = try DatabaseManager(url: databaseURL)
+        try db.upsertRecord(stored, sortOrder: 0)
+        try db.execute("CREATE TRIGGER detect_rewrite BEFORE INSERT ON bonds BEGIN SELECT RAISE(ABORT, 'unexpected rewrite'); END;")
+        db.close()
+        let snapshot = try await CollectionStore().open()
+        XCTAssertEqual(snapshot, [stored])
+        flushAutomaticExports(records: snapshot)
+        XCTAssertEqual(try DatabaseManager.shared.loadAllRecords(), snapshot)
+    }
+
+    func testManualExportUsesSnapshotAndEscapesFormula() async throws {
+        var row = makeRecord(id: "synthetic")
+        row.owner = "=1+1"
+        let destination = tempDir.appendingPathComponent("manual.csv")
+        try await ExportCoordinator.shared.export([row], to: destination)
+        let csv = try String(contentsOf: destination, encoding: .utf8)
+        XCTAssertEqual(csv, formatCSV(for: [row]))
+        XCTAssertTrue(csv.contains("\"'=1+1\""))
+    }
+
+    @MainActor
+    func testProcessedImageNeverReplacesSharedOriginalPath() throws {
+        let original = createDummyImageFile(named: "only.jpg")
+        let before = try Data(contentsOf: original.url)
+        let app = BondScannerApp()
+        app.writeProcessedImage(Data("replacement".utf8), to: original.relPath, fallbackSource: original.relPath)
+        app.writeProcessedImage(nil, to: original.relPath, fallbackSource: original.relPath)
+        XCTAssertEqual(try Data(contentsOf: original.url), before)
+        app.writeProcessedImage(nil, to: "photos/derived.jpg", fallbackSource: original.relPath)
+        XCTAssertEqual(try Data(contentsOf: testPhotosDir.appendingPathComponent("derived.jpg")), before)
     }
 }

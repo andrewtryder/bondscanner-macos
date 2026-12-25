@@ -19,6 +19,10 @@ final class ReviewWindow: NSWindow {
 /// field correction, duplicate resolution, and keyboard shortcuts on the right.
 final class ReviewWindowController: NSWindowController, NSWindowDelegate, ReviewCoordinatorDelegate, ReviewEditorViewDelegate {
     let coordinator: ReviewCoordinator
+    private let imageLoader = ReviewImageLoader()
+    private var photoTask: Task<Void, Never>?
+    private var reprocessTask: Task<Void, Never>?
+    private var analysisTask: Task<Void, Never>?
     private let splitView = NSSplitView()
     let photoView = ReviewPhotoView()
     let editorView = ReviewEditorView()
@@ -57,6 +61,9 @@ final class ReviewWindowController: NSWindowController, NSWindowDelegate, Review
         coordinator.delegate = self
         editorView.delegate = self
 
+        if !isRunningUnitTests {
+            window.setFrameAutosaveName("BondScannerReview")
+        }
         setupLayout()
     }
 
@@ -68,7 +75,7 @@ final class ReviewWindowController: NSWindowController, NSWindowDelegate, Review
     private func setupLayout() {
         guard let win = window else { return }
 
-        let content = NSView(frame: win.contentView!.bounds)
+        let content = NSView(frame: win.contentLayoutRect)
         content.autoresizingMask = [.width, .height]
         win.contentView = content
 
@@ -117,41 +124,52 @@ final class ReviewWindowController: NSWindowController, NSWindowDelegate, Review
             return
         }
         showWindow(nil)
+        if let current = coordinator.currentRecord { displayPhotos(for: current) }
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
     private func loadRecordIntoViews(_ record: BondRecord) {
-        let origImg = coordinator.loadImage(relativePath: record.sourcePhoto.isEmpty ? record.photo : record.sourcePhoto)
-        let procImg = coordinator.loadImage(relativePath: record.photo)
-        photoView.setImages(original: origImg, processed: procImg)
+        displayPhotos(for: record)
 
         let candidate = coordinator.findDuplicateCandidate(for: record)
         editorView.setRecord(record, candidate: candidate, progress: coordinator.progress)
     }
 
+    private func displayPhotos(for record: BondRecord) {
+        photoTask?.cancel()
+        photoView.setImages(original: nil, processed: nil)
+        guard window?.isVisible == true else { return }
+        let root = coordinator.customOutputRoot ?? outputRoot
+        let originalPath = record.sourcePhoto.isEmpty ? record.photo : record.sourcePhoto
+        let originalURL = originalPath.isEmpty ? nil : root.appendingPathComponent(originalPath)
+        let processedURL = record.photo.isEmpty ? nil : root.appendingPathComponent(record.photo)
+        photoTask = Task { [weak self, imageLoader] in
+            let original = await imageLoader.load(originalURL)
+            let processed = await imageLoader.load(processedURL)
+            guard !Task.isCancelled else { return }
+            self?.photoView.setImages(original: original?.image, processed: processed?.image)
+            guard original?.needsDetail == true || processed?.needsDetail == true else { return }
+            // Skip expensive decoding while the user is stepping through the queue.
+            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+            let full = original?.needsDetail == true ? await imageLoader.load(originalURL, detail: true) : nil
+            let adjusted = processed?.needsDetail == true ? await imageLoader.load(processedURL, detail: true) : nil
+            guard !Task.isCancelled else { return }
+            self?.photoView.refineImages(original: full?.image, processed: adjusted?.image)
+        }
+    }
+
     // MARK: - ReviewCoordinatorDelegate
 
     func reviewCoordinator(_ coordinator: ReviewCoordinator, didUpdateRecords records: [BondRecord]) {
-        guard Thread.isMainThread else {
-            DispatchQueue.main.async { [weak self, weak coordinator] in
-                guard let self, let coordinator else { return }
-                self.reviewCoordinator(coordinator, didUpdateRecords: records)
-            }
-            return
-        }
         onRecordsChanged?(records)
         editorView.updateAIProgress(coordinator.aiProgressText)
     }
 
     func reviewCoordinator(_ coordinator: ReviewCoordinator, didSelectRecord record: BondRecord?) {
-        guard Thread.isMainThread else {
-            DispatchQueue.main.async { [weak self, weak coordinator] in
-                guard let self, let coordinator else { return }
-                self.reviewCoordinator(coordinator, didSelectRecord: record)
-            }
-            return
-        }
+        reprocessTask?.cancel()
+        analysisTask?.cancel()
+        photoTask?.cancel()
         guard let rec = record else {
             editorView.setRecord(nil, progress: coordinator.progress)
             photoView.setImages(original: nil, processed: nil)
@@ -161,25 +179,11 @@ final class ReviewWindowController: NSWindowController, NSWindowDelegate, Review
     }
 
     func reviewCoordinator(_ coordinator: ReviewCoordinator, didUpdateSelectedRecord record: BondRecord) {
-        guard Thread.isMainThread else {
-            DispatchQueue.main.async { [weak self, weak coordinator] in
-                guard let self, let coordinator else { return }
-                self.reviewCoordinator(coordinator, didUpdateSelectedRecord: record)
-            }
-            return
-        }
         let candidate = coordinator.findDuplicateCandidate(for: record)
         editorView.updateExternalRecord(record, candidate: candidate, progress: coordinator.progress)
     }
 
     func reviewCoordinator(_ coordinator: ReviewCoordinator, didChangeProgress progress: ReviewProgress) {
-        guard Thread.isMainThread else {
-            DispatchQueue.main.async { [weak self, weak coordinator] in
-                guard let self, let coordinator else { return }
-                self.reviewCoordinator(coordinator, didChangeProgress: progress)
-            }
-            return
-        }
         editorView.updateProgress(progress)
         editorView.updateAIProgress(coordinator.aiProgressText)
     }
@@ -268,7 +272,7 @@ final class ReviewWindowController: NSWindowController, NSWindowDelegate, Review
         editor.setReprocessing(true)
         let activeEdits = editor.pendingEdits
 
-        Task { @MainActor in
+        reprocessTask = Task { @MainActor in
             defer { editor.setReprocessing(false) }
             do {
                 let result = try await coordinator.reprocessPhoto(for: current, userActiveEdits: activeEdits)
@@ -277,6 +281,8 @@ final class ReviewWindowController: NSWindowController, NSWindowDelegate, Review
                     let fields = result.suggestions.map { "\($0.key): \($0.value)" }.joined(separator: ", ")
                     showInfoAlert(title: "Reprocess Completed", message: "Newly detected fields preserved as suggestions for your review: \(fields)")
                 }
+            } catch is CancellationError {
+                return
             } catch {
                 showErrorAlert(title: "Reprocessing Error", message: error.localizedDescription)
             }
@@ -287,7 +293,7 @@ final class ReviewWindowController: NSWindowController, NSWindowDelegate, Review
         guard let current = coordinator.currentRecord else { return }
         editor.setAIAnalyzing(true)
 
-        Task { @MainActor in
+        analysisTask = Task { @MainActor in
             defer { editor.setAIAnalyzing(false) }
             do {
                 let analysis = try await coordinator.analyzeRecordWithAI(record: current)
@@ -312,6 +318,8 @@ final class ReviewWindowController: NSWindowController, NSWindowDelegate, Review
                     let msg = analysis.summary.isEmpty ? "No conflicting or missing field suggestions detected." : analysis.summary
                     showInfoAlert(title: "AI Analysis Complete", message: msg)
                 }
+            } catch is CancellationError {
+                return
             } catch {
                 showErrorAlert(title: "AI Analysis Failed", message: error.localizedDescription)
             }
@@ -381,9 +389,7 @@ final class ReviewWindowController: NSWindowController, NSWindowDelegate, Review
     }
 
     func reviewEditor(_ editor: ReviewEditorView, didRequestCompareCandidatePhoto candidate: BondRecord) {
-        let origImg = coordinator.loadImage(relativePath: candidate.sourcePhoto.isEmpty ? candidate.photo : candidate.sourcePhoto)
-        let procImg = coordinator.loadImage(relativePath: candidate.photo)
-        photoView.setImages(original: origImg, processed: procImg)
+        displayPhotos(for: candidate)
     }
 
     // MARK: - Keyboard Shortcuts & Navigation Safety
@@ -493,7 +499,18 @@ final class ReviewWindowController: NSWindowController, NSWindowDelegate, Review
 
     // MARK: - NSWindowDelegate
 
+    func windowWillClose(_ notification: Notification) {
+        photoTask?.cancel()
+        analysisTask?.cancel()
+        reprocessTask?.cancel()
+        photoView.setImages(original: nil, processed: nil)
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         return confirmDiscardUnsavedChangesIfNeeded()
     }
+}
+
+private extension ReviewImageLoader.Frame {
+    @MainActor var image: NSImage { NSImage(cgImage: pixels, size: size) }
 }

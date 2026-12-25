@@ -2,7 +2,7 @@ import AVFoundation
 import Foundation
 
 /// Categorizes video capture devices based on transport type and hardware classification.
-enum WebcamCategory: String, Codable, CaseIterable, Equatable {
+enum WebcamCategory: String, Sendable, Codable, CaseIterable, Equatable {
     case usbWebcam = "USB Webcam"
     case builtIn = "Built-in Camera"
     case continuity = "Continuity Camera"
@@ -19,7 +19,7 @@ enum WebcamCategory: String, Codable, CaseIterable, Equatable {
 }
 
 /// A lightweight, decoupled description of a video capture device.
-struct WebcamDescriptor: Identifiable, Equatable, Hashable {
+struct WebcamDescriptor: Sendable, Identifiable, Equatable, Hashable {
     let id: String
     let localizedName: String
     let category: WebcamCategory
@@ -52,7 +52,7 @@ struct WebcamDescriptor: Identifiable, Equatable, Hashable {
 }
 
 /// User selection mode: either Automatic (prefer USB) or an explicit camera uniqueID.
-enum WebcamSelection: Equatable {
+enum WebcamSelection: Equatable, Sendable {
     case automaticPreferUSB
     case explicit(uniqueID: String)
 
@@ -146,19 +146,13 @@ enum WebcamResolver {
 
     /// Categorizes an AVFoundation AVCaptureDevice.
     static func categorize(device: AVCaptureDevice) -> WebcamCategory {
-        var isContinuity = false
-        if #available(macOS 14.0, *) {
-            if device.deviceType == .continuityCamera {
-                isContinuity = true
-            }
-        }
         return categorize(
             localizedName: device.localizedName,
             modelID: device.modelID,
             manufacturer: device.manufacturer,
             transportType: device.transportType,
             isBuiltInDeviceType: device.deviceType == .builtInWideAngleCamera,
-            isContinuityDeviceType: isContinuity
+            isContinuityDeviceType: device.deviceType == .continuityCamera
         )
     }
 

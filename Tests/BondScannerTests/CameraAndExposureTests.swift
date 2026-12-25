@@ -925,6 +925,7 @@ final class CameraAndExposureTests: XCTestCase {
         XCTAssertTrue((reconciled.reviewReasons ?? []).contains(where: { $0.contains("exposure_conflict: issueMonth") }))
     }
 
+    @MainActor
     func testStabilizationSharpnessGateRejectsBlurryFramesAndAcceptsSharpFrames() {
         let app = BondScannerApp()
         app.automatic = true
@@ -972,6 +973,7 @@ final class CameraAndExposureTests: XCTestCase {
         XCTAssertTrue(app.isProcessing, "Sharp, stable frames must pass the normalized sharpness gate and trigger capture")
     }
 
+    @MainActor
     func testUntrackedAndCancelledPhotoCallbacksAreRejectedNotSavedAsManualCapture() throws {
         let app = BondScannerApp()
         let img = createSharpBondPatternCGImage(width: 300, height: 150)
@@ -1050,6 +1052,7 @@ final class CameraAndExposureTests: XCTestCase {
         app.captureTransactionCoordinator.finishTransaction(id: tx2.id)
     }
 
+    @MainActor
     func testMultiExposureExactDuplicateConsolidatesIntoExistingRecord() throws {
         let app = BondScannerApp()
         let img = createSharpBondPatternCGImage(width: 300, height: 150)
@@ -1145,6 +1148,7 @@ final class CameraAndExposureTests: XCTestCase {
         XCTAssertEqual(dbRecords.first?.issueMonth, "08")
     }
 
+    @MainActor
     func testMultiExposureNearMatchPreservedAsSeparateReviewRecord() throws {
         let app = BondScannerApp()
         let img = createSharpBondPatternCGImage(width: 300, height: 150)
@@ -1207,6 +1211,7 @@ final class CameraAndExposureTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: tempDir.appendingPathComponent(savedNear.photo).path))
     }
 
+    @MainActor
     func testMultiExposureDatabaseWriteFailureRollsBackInMemoryStateAndNeverSuppressesError() throws {
         let app = BondScannerApp()
         let img = createSharpBondPatternCGImage(width: 300, height: 150)
@@ -1249,6 +1254,7 @@ final class CameraAndExposureTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: tempDir.appendingPathComponent(procRel).path))
     }
 
+    @MainActor
     func testMultiExposureAllStoredPhotographReferencesResolveAfterOCRRestartBackupAndRestore() throws {
         let app = BondScannerApp()
         let baseImg = createSharpBondPatternCGImage(width: 320, height: 160)
@@ -1521,6 +1527,7 @@ final class CameraAndExposureTests: XCTestCase {
         XCTAssertEqual(split.status, "REVIEW")
     }
 
+    @MainActor
     func testTextDetectionFallbackRoutesThroughStabilizationGate() {
         let app = BondScannerApp()
         app.automatic = true
@@ -1552,6 +1559,7 @@ final class CameraAndExposureTests: XCTestCase {
         XCTAssertTrue(app.isProcessing, "Second stable sharp text-detection hit should trigger automatic capture")
     }
 
+    @MainActor
     func testObsoleteBracketCompletionDoesNotClearNewerTransactionProcessingState() throws {
         let app = BondScannerApp()
         app.cameraSessionGeneration = 1
@@ -1584,6 +1592,7 @@ final class CameraAndExposureTests: XCTestCase {
         XCTAssertTrue(app.captureTransactionCoordinator.isTransactionActive(id: newTx.id))
     }
 
+    @MainActor
     func testDelayedMultiExposureSaveCannotInterfereWithNewerCapture() throws {
         let app = BondScannerApp()
         app.cameraSessionGeneration = 1
@@ -1668,5 +1677,74 @@ final class CameraAndExposureTests: XCTestCase {
         XCTAssertFalse(app.awaitingSerialFromCapture, "Delayed save from A must not set awaitingSerialFromCapture during B")
         XCTAssertTrue(app.captureTransactionCoordinator.isTransactionActive(id: txB.id), "B's transaction must remain active")
         XCTAssertTrue(app.records.isEmpty, "Cancelled transaction A must not append a record after failover")
+    }
+
+    func testPowerPolicyNeverIncreasesCameraBandwidth() {
+        let normal = CapturePolicy(thermal: .nominal, lowPower: false)
+        let saving = CapturePolicy(thermal: .nominal, lowPower: true)
+        let serious = CapturePolicy(thermal: .serious, lowPower: false)
+        let critical = CapturePolicy(thermal: .critical, lowPower: false)
+        XCTAssertEqual(normal.fps(width: 1920, height: 1080), 30)
+        XCTAssertEqual(saving.fps(width: 1920, height: 1080), 15)
+        XCTAssertEqual(serious.fps(width: 2592, height: 1944), 10)
+        XCTAssertEqual(critical.fps(width: 1920, height: 1080), 8)
+        XCTAssertEqual(normal.analysisInterval(fast: true), 0.25)
+        XCTAssertEqual(saving.analysisInterval(fast: false), 0.55)
+        XCTAssertEqual(critical.analysisInterval(fast: true), 1)
+    }
+
+    @MainActor
+    func testOldCameraCannotPublishFramesOrClearNewSession() {
+        let app = BondScannerApp()
+        app.cameraSessionGeneration = 2
+        app.isCameraSwitching = true
+        app.handleCameraEvent(.failed(1, "old session"))
+        XCTAssertTrue(app.isCameraSwitching)
+        app.isCameraSwitching = false
+        app.automatic = false
+        let frame = makeOCRResult(record: emptyBondRecord(id: "synthetic", capturedAt: "")).image
+        app.handleCameraEvent(.frame(1, frame, nil, nil, nil))
+        XCTAssertNil(app.latestImage)
+        app.handleCameraEvent(.frame(2, frame, nil, nil, nil))
+        XCTAssertNotNil(app.latestImage)
+    }
+
+    func testLiveRegionClipsToVisionBoundsAndRejectsTinyRegions() throws {
+        let roi = try XCTUnwrap(paddedOCRRegion(CGRect(x: 0, y: 0.5, width: 0.6, height: 0.5)))
+        XCTAssertEqual(roi.minX, 0)
+        XCTAssertEqual(roi.maxY, 1)
+        XCTAssertNil(paddedOCRRegion(.zero))
+        XCTAssertNil(paddedOCRRegion(CGRect(x: 0, y: 0, width: 1, height: 1)))
+    }
+
+    @MainActor
+    func testCancelledOCRDoesNotPublishOrBlockNextJob() async throws {
+        struct Stub: PhotoRecognizing {
+            func recognize(_ job: OCRJobContext) async throws -> PhotoReading {
+                // Simulate a Vision call that completes despite cancellation.
+                PhotoReading(record: emptyBondRecord(id: job.id, capturedAt: ""), rectified: false, processedJPEG: nil, alternates: [])
+            }
+
+            func reprocess(_ url: URL) async throws -> BondRecord {
+                throw CancellationError()
+            }
+        }
+
+        let app = BondScannerApp()
+        app.ocrService = Stub()
+        let original = emptyBondRecord(id: "first", capturedAt: "")
+        app.records = [original]
+        app.enqueueOCR(id: original.id, originalURL: tempDir, automatic: false)
+        let first = try XCTUnwrap(app.ocrTask)
+        app.enqueueOCR(id: "removed", originalURL: tempDir, automatic: false)
+        app.cancelOCR(for: "removed")
+        app.enqueueOCR(id: "second", originalURL: tempDir, automatic: false)
+        app.cancelOCR(for: original.id)
+        await first.value
+        await app.ocrTask?.value
+        XCTAssertEqual(app.records, [original])
+        XCTAssertTrue(app.ocrPending.isEmpty)
+        XCTAssertFalse(app.ocrBusy)
+        XCTAssertNil(app.activeOCRID)
     }
 }

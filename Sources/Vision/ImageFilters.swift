@@ -2,37 +2,40 @@ import CoreGraphics
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import Foundation
+import Synchronization
 import Vision
 
 let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
-struct ImageEnhancementSettings {
+struct ImageEnhancementSettings: Sendable {
     var autoContrastEnabled: Bool = true
     var manualContrast: Float = 1.20 // Range: 0.75 ... 2.20
     var manualBrightness: Float = 0.00 // Range: -0.25 ... 0.25
     var manualSharpness: Float = 0.35 // Range: 0.00 ... 1.00 (Focus assist / edge sharpness)
 }
 
-final class EnhancementController {
+final class EnhancementController: Sendable {
     static let shared = EnhancementController()
-    private let lock = NSLock()
-    private var _settings = ImageEnhancementSettings()
-    private var _lastAutoParameters: (contrast: Float, brightness: Float) = (1.20, 0.0)
+
+    private struct State: Sendable {
+        var settings = ImageEnhancementSettings()
+        var parameters: (contrast: Float, brightness: Float) = (1.20, 0)
+    }
+
+    private let state = Mutex(State())
 
     var settings: ImageEnhancementSettings {
-        get { lock.lock(); defer { lock.unlock() }; return _settings }
-        set { lock.lock(); _settings = newValue; lock.unlock() }
+        get { state.withLock { $0.settings } }
+        set { state.withLock { $0.settings = newValue } }
     }
 
     var lastAutoParameters: (contrast: Float, brightness: Float) {
-        get { lock.lock(); defer { lock.unlock() }; return _lastAutoParameters }
-        set { lock.lock(); _lastAutoParameters = newValue; lock.unlock() }
+        get { state.withLock { $0.parameters } }
+        set { state.withLock { $0.parameters = newValue } }
     }
 
     func update(_ mutate: (inout ImageEnhancementSettings) -> Void) {
-        lock.lock()
-        mutate(&_settings)
-        lock.unlock()
+        state.withLock { mutate(&$0.settings) }
     }
 }
 
@@ -141,7 +144,7 @@ func computeAutoContrastParameters(_ image: CGImage, region: CGRect? = nil) -> (
     return (contrast, brightness)
 }
 
-struct ImageQualityReport {
+struct ImageQualityReport: Sendable {
     static let standardSharpnessThreshold: Float = 0.015
     static let fastScanSharpnessThreshold: Float = 0.012
 
@@ -423,7 +426,7 @@ func bondRectangleScore(_ rectangle: VNRectangleObservation, image: CGImage) -> 
 
 /// Read broad potential outlines (front/back, rotated, different denominations).
 /// Prefer a bond-shaped rectangle (~2.1–2.4:1) over a long thin ruler.
-func rectangleCandidates(_ image: CGImage) -> [VNRectangleObservation] {
+func bondRectangleRequest() -> VNDetectRectanglesRequest {
     let request = VNDetectRectanglesRequest()
     // Detection is slightly broader than the bond window so perspective-skewed
     // bonds still appear; bondRectangleScore then drops rulers.
@@ -433,8 +436,18 @@ func rectangleCandidates(_ image: CGImage) -> [VNRectangleObservation] {
     request.minimumConfidence = 0.18
     request.quadratureTolerance = 43
     request.maximumObservations = 12
+    return request
+}
+
+func rectangleCandidates(_ image: CGImage) -> [VNRectangleObservation] {
+    guard !Task.isCancelled else { return [] }
+    let request = bondRectangleRequest()
     do { try VNImageRequestHandler(cgImage: image, options: [:]).perform([request]) }
     catch { ScanLog.shared.write("rectangle detection exception; falling back to text"); return [] }
+    return rankedRectangles(request, image: image)
+}
+
+func rankedRectangles(_ request: VNDetectRectanglesRequest, image: CGImage) -> [VNRectangleObservation] {
     let scored = (request.results ?? []).map { ($0, bondRectangleScore($0, image: image)) }
         .filter { $0.1 > 0 }
         .sorted { $0.1 > $1.1 }

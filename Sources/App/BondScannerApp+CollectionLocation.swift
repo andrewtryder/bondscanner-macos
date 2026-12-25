@@ -3,7 +3,7 @@ import Foundation
 
 extension BondScannerApp {
     /// Resolve and verify the location before database, logging, export, or camera startup.
-    func prepareCollectionLocation() throws {
+    func prepareCollectionLocation() async throws {
         // Explicit development overrides remain isolated from the saved production setting.
         let overridden = !(ProcessInfo.processInfo.environment["BONDSCANNER_OUTPUT_ROOT"] ?? "").isEmpty
         let preferences = CollectionLocationPreferences()
@@ -31,7 +31,7 @@ extension BondScannerApp {
             }
             while true {
                 do {
-                    _ = try preferences.applyPending(backups: backupsRoot)
+                    try await collectionStore.applyPending()
                     state = try preferences.load()
                     break
                 } catch {
@@ -57,11 +57,7 @@ extension BondScannerApp {
         guard root.path == path else { throw DatabaseError.restoreFailed("The saved location is not a canonical absolute path.") }
         while true {
             do {
-                if state.activePath != nil || FileManager.default.fileExists(atPath: root.appendingPathComponent("bonds.sqlite3").path) {
-                    _ = try CollectionValidator.validate(root: root, backups: backupsRoot)
-                } else {
-                    try CollectionValidator.validateFirstLaunch(root: root)
-                }
+                try await collectionStore.validate(root: root, existing: state.activePath != nil)
                 break
             } catch {
                 let alert = NSAlert()
@@ -133,7 +129,7 @@ extension BondScannerApp {
                              styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         panel.title = "Settings"
         panel.isReleasedWhenClosed = false
-        let content = panel.contentView!
+        guard let content = panel.contentView else { return }
 
         // Section 1: Collection Storage
         let heading = NSTextField(labelWithString: "Collection Storage")
@@ -409,6 +405,7 @@ extension BondScannerApp {
                 let recovered = try DatabaseManager.recoverDatabase(at: databaseURL)
                 DatabaseManager.setSharedInstance(recovered)
                 records = []
+                didStartCollection = true
                 showRecoveryNotice()
             } catch {
                 showStartupError("Database recovery failed: \(error.localizedDescription)")

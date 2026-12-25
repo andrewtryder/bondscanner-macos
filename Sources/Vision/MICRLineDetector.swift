@@ -160,8 +160,8 @@ public enum MICRLineDetector {
 
         let micrFound = routingMatched || extractedDigits != nil
         let summaryText: String
-        if routingMatched && extractedDigits != nil {
-            summaryText = "MICR line verified: Routing \(treasuryRoutingNumber), Serial \(maskSerial("EE" + extractedDigits! + "EE"))"
+        if routingMatched, let extractedDigits {
+            summaryText = "MICR line verified: Routing \(treasuryRoutingNumber), Serial \(maskSerial("EE" + extractedDigits + "EE"))"
         } else if routingMatched {
             summaryText = "MICR routing verified: \(treasuryRoutingNumber)"
         } else if let digits = extractedDigits {
