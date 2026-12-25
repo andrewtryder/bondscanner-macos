@@ -39,6 +39,9 @@ final class BondScannerApp: NSObject, NSApplicationDelegate {
     var drawerVisible = true
     static let drawerWidth: CGFloat = 500
     var reviewWindowController: ReviewWindowController?
+    let collectionStore = CollectionStore()
+    private var openingCollection = false
+    private var quitAfterOpen = false
     var didStartCollection = false
     var collectionLockFD: Int32 = -1
     var settingsWindow: NSWindow?
@@ -169,8 +172,24 @@ final class BondScannerApp: NSObject, NSApplicationDelegate {
             showStartupError("Another Bond Scanner instance is already running. Quit it before opening or switching collections.")
             return
         }
+        openingCollection = true
+        Task { await finishLaunching() }
+    }
+
+    // Preserve the process lock through migration even if Quit arrives during I/O.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard openingCollection else { return .terminateNow }
+        quitAfterOpen = true
+        return .terminateLater
+    }
+
+    private func finishLaunching() async {
+        defer {
+            openingCollection = false
+            if quitAfterOpen { NSApp.reply(toApplicationShouldTerminate: true) }
+        }
         do {
-            try prepareCollectionLocation()
+            try await prepareCollectionLocation()
         } catch is CollectionStartupCancelled {
             NSApp.terminate(nil)
             return
@@ -179,44 +198,11 @@ final class BondScannerApp: NSObject, NSApplicationDelegate {
             return
         }
         do {
-            let databaseAlreadyExists = FileManager.default.fileExists(atPath: databaseURL.path)
-            if !databaseAlreadyExists {
-                try CollectionValidator.validateFirstLaunch(root: outputRoot)
-            }
-            try FileManager.default.createDirectory(at: photosRoot, withIntermediateDirectories: true)
-            let db = try DatabaseManager.initializeShared(url: databaseURL)
-            if databaseAlreadyExists {
-                records = try db.loadAllRecords()
-                // An existing empty database and a populated legacy export are ambiguous.
-                // Do not import or overwrite that file without a recovery decision.
-                if records.isEmpty, FileManager.default.fileExists(atPath: recordsURL.path) {
-                    let data = try Data(contentsOf: recordsURL)
-                    let legacyRecords = try JSONDecoder().decode([BondRecord].self, from: data)
-                    guard legacyRecords.isEmpty else {
-                        throw DatabaseError.restoreFailed("The database is empty but records.json contains records. Both files were preserved; resolve the mismatch before starting.")
-                    }
-                }
-            } else {
-                records = try db.migrateFromJSONIfNeeded(jsonURL: recordsURL)
-            }
-            if !databaseAlreadyExists {
-                for i in records.indices {
-                    applyRequiredStatus(&records[i])
-                }
-            }
+            records = try await collectionStore.open()
             if let latest = records.max(by: { $0.capturedAt < $1.capturedAt }) {
                 let serial = normalizeSerial(latest.serial)
                 if !serial.isEmpty {
                     lastCapturedSerial = serial
-                }
-            }
-            try writeRecords(records)
-            if ProcessInfo.processInfo.environment["BONDSCANNER_OUTPUT_ROOT"] == nil {
-                let preferences = CollectionLocationPreferences()
-                var state = try preferences.load()
-                if state.activePath == nil {
-                    state.activePath = outputRoot.standardizedFileURL.path
-                    try preferences.save(state)
                 }
             }
             didStartCollection = true
@@ -224,7 +210,7 @@ final class BondScannerApp: NSObject, NSApplicationDelegate {
             switch err {
             case let .databaseCorrupted(detail):
                 showCorruptionErrorWithRecoveryOption(detail: detail)
-                return
+                guard didStartCollection else { return }
             case let .databaseLocked(detail):
                 showStartupError("Database is locked by another process: \(detail).\nPlease close any other running instances.")
                 return
@@ -239,6 +225,7 @@ final class BondScannerApp: NSObject, NSApplicationDelegate {
             showStartupError("Could not open \(outputRoot.path): \(error.localizedDescription)")
             return
         }
+        guard !quitAfterOpen else { return }
         setupMenu()
         makeWindow()
         ScanLog.shared.write("app launch: version=2.1 records=\(records.count) no OCR text or identifiers logged")

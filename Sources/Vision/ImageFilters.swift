@@ -2,37 +2,40 @@ import CoreGraphics
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import Foundation
+import Synchronization
 import Vision
 
 let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
-struct ImageEnhancementSettings {
+struct ImageEnhancementSettings: Sendable {
     var autoContrastEnabled: Bool = true
     var manualContrast: Float = 1.20 // Range: 0.75 ... 2.20
     var manualBrightness: Float = 0.00 // Range: -0.25 ... 0.25
     var manualSharpness: Float = 0.35 // Range: 0.00 ... 1.00 (Focus assist / edge sharpness)
 }
 
-final class EnhancementController {
+final class EnhancementController: Sendable {
     static let shared = EnhancementController()
-    private let lock = NSLock()
-    private var _settings = ImageEnhancementSettings()
-    private var _lastAutoParameters: (contrast: Float, brightness: Float) = (1.20, 0.0)
+
+    private struct State: Sendable {
+        var settings = ImageEnhancementSettings()
+        var parameters: (contrast: Float, brightness: Float) = (1.20, 0)
+    }
+
+    private let state = Mutex(State())
 
     var settings: ImageEnhancementSettings {
-        get { lock.lock(); defer { lock.unlock() }; return _settings }
-        set { lock.lock(); _settings = newValue; lock.unlock() }
+        get { state.withLock { $0.settings } }
+        set { state.withLock { $0.settings = newValue } }
     }
 
     var lastAutoParameters: (contrast: Float, brightness: Float) {
-        get { lock.lock(); defer { lock.unlock() }; return _lastAutoParameters }
-        set { lock.lock(); _lastAutoParameters = newValue; lock.unlock() }
+        get { state.withLock { $0.parameters } }
+        set { state.withLock { $0.parameters = newValue } }
     }
 
     func update(_ mutate: (inout ImageEnhancementSettings) -> Void) {
-        lock.lock()
-        mutate(&_settings)
-        lock.unlock()
+        state.withLock { mutate(&$0.settings) }
     }
 }
 

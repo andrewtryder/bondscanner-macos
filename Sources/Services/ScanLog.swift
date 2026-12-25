@@ -1,16 +1,23 @@
 import Foundation
+import Synchronization
 
 /// Log only operational telemetry. No OCR text, names, tax IDs, or serial numbers.
-final class ScanLog {
+final class ScanLog: Sendable {
     static let shared = ScanLog()
+    private struct Settings: Sendable {
+        var enabled = true
+        var destination: URL?
+    }
+
+    private let settings = Mutex(Settings())
     private let lock = NSLock()
-    var isEnabled: Bool = true
-    private var customLogURL: URL?
+    var isEnabled: Bool {
+        get { settings.withLock { $0.enabled } }
+        set { settings.withLock { $0.enabled = newValue } }
+    }
 
     func setCustomLogURL(_ url: URL?) {
-        lock.lock()
-        defer { lock.unlock() }
-        customLogURL = url
+        settings.withLock { $0.destination = url }
     }
 
     func resetToDefaults() {
@@ -18,10 +25,11 @@ final class ScanLog {
     }
 
     func write(_ event: String) {
-        guard isEnabled else { return }
         lock.lock()
         defer { lock.unlock() }
-        let targetURL = customLogURL ?? debugURL
+        let snapshot = settings.withLock { $0 }
+        guard snapshot.enabled else { return }
+        let targetURL = snapshot.destination ?? debugURL
         if isProductionStorageProtected(destination: targetURL) {
             // Guard: in test mode, never create or write to production scan-debug.log
             return

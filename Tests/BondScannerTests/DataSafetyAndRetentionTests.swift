@@ -1384,4 +1384,26 @@ final class DataSafetyAndRetentionTests: XCTestCase {
         let reading = extractIssueDateReading(stampLines, series: "EE")
         XCTAssertTrue(reading.value.isEmpty || !reading.isHigh, "Dating stamp line must not produce high confidence issue date")
     }
+
+    func testStartupReadsExistingWALCollectionWithoutRewritingRows() async throws {
+        let stored = makeRecord(id: "startup")
+        let db = try DatabaseManager(url: databaseURL)
+        try db.upsertRecord(stored, sortOrder: 0)
+        try db.execute("CREATE TRIGGER detect_rewrite BEFORE INSERT ON bonds BEGIN SELECT RAISE(ABORT, 'unexpected rewrite'); END;")
+        db.close()
+        let snapshot = try await CollectionStore().open()
+        XCTAssertEqual(snapshot, [stored])
+        flushAutomaticExports(records: snapshot)
+        XCTAssertEqual(try DatabaseManager.shared.loadAllRecords(), snapshot)
+    }
+
+    func testManualExportUsesSnapshotAndEscapesFormula() async throws {
+        var row = makeRecord(id: "synthetic")
+        row.owner = "=1+1"
+        let destination = tempDir.appendingPathComponent("manual.csv")
+        try await ExportCoordinator.shared.export([row], to: destination)
+        let csv = try String(contentsOf: destination, encoding: .utf8)
+        XCTAssertEqual(csv, formatCSV(for: [row]))
+        XCTAssertTrue(csv.contains("\"'=1+1\""))
+    }
 }

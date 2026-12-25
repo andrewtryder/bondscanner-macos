@@ -4,40 +4,42 @@ import Darwin
 import Foundation
 import ImageIO
 import SQLite3
+import Synchronization
 import UniformTypeIdentifiers
 
 var isTestModeActive: Bool {
     ProcessInfo.processInfo.environment["BONDSCANNER_TEST_MODE"] == "1" || NSClassFromString("XCTestCase") != nil
 }
 
-final class StorageConfiguration {
+final class StorageConfiguration: Sendable {
     static let shared = StorageConfiguration()
-    private let lock = NSLock()
-    private var customOutputRoot: URL?
-    private var customBackupsRoot: URL?
-    private var customProductionRoot: URL?
-    private var launchOutputRoot: URL?
+    private struct Roots: Sendable {
+        var customOutputRoot: URL?
+        var customBackupsRoot: URL?
+        var customProductionRoot: URL?
+        var launchOutputRoot: URL?
+    }
+
+    private let roots = Mutex(Roots())
 
     static var defaultOutputRoot: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("BondScans", isDirectory: true)
     }
 
     var outputRoot: URL {
-        lock.lock()
-        defer { lock.unlock() }
-        if let custom = customOutputRoot {
+        let snapshot = roots.withLock { $0 }
+        if let custom = snapshot.customOutputRoot {
             return custom
         }
         if let env = ProcessInfo.processInfo.environment["BONDSCANNER_OUTPUT_ROOT"], !env.isEmpty {
             return URL(fileURLWithPath: env, isDirectory: true)
         }
-        return launchOutputRoot ?? Self.defaultOutputRoot
+        return snapshot.launchOutputRoot ?? Self.defaultOutputRoot
     }
 
     var backupsRoot: URL {
-        lock.lock()
-        defer { lock.unlock() }
-        if let custom = customBackupsRoot {
+        let snapshot = roots.withLock { $0 }
+        if let custom = snapshot.customBackupsRoot {
             return custom
         }
         if let env = ProcessInfo.processInfo.environment["BONDSCANNER_BACKUPS_ROOT"], !env.isEmpty {
@@ -47,55 +49,41 @@ final class StorageConfiguration {
     }
 
     var productionRoot: URL {
-        lock.lock()
-        defer { lock.unlock() }
-        if let custom = customProductionRoot {
+        let snapshot = roots.withLock { $0 }
+        if let custom = snapshot.customProductionRoot {
             return custom
         }
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("BondScans", isDirectory: true)
     }
 
     func setCustomOutputRoot(_ url: URL?) {
-        lock.lock()
-        defer { lock.unlock() }
-        customOutputRoot = url
+        roots.withLock { $0.customOutputRoot = url }
     }
 
     /// Called before startup initializes the database or other collection services.
     /// Never change this in response to a Settings action during a running session.
     func setLaunchOutputRoot(_ url: URL) {
-        lock.lock()
-        defer { lock.unlock() }
-        launchOutputRoot = url
+        roots.withLock { $0.launchOutputRoot = url }
     }
 
     func setCustomBackupsRoot(_ url: URL?) {
-        lock.lock()
-        defer { lock.unlock() }
-        customBackupsRoot = url
+        roots.withLock { $0.customBackupsRoot = url }
     }
 
     func setCustomProductionRoot(_ url: URL?) {
-        lock.lock()
-        defer { lock.unlock() }
-        customProductionRoot = url
+        roots.withLock { $0.customProductionRoot = url }
     }
 
     func setCustomRoots(outputRoot: URL?, backupsRoot: URL?, productionRoot: URL? = nil) {
-        lock.lock()
-        defer { lock.unlock() }
-        customOutputRoot = outputRoot
-        customBackupsRoot = backupsRoot
-        customProductionRoot = productionRoot
+        roots.withLock {
+            $0.customOutputRoot = outputRoot
+            $0.customBackupsRoot = backupsRoot
+            $0.customProductionRoot = productionRoot
+        }
     }
 
     func resetToDefaults() {
-        lock.lock()
-        defer { lock.unlock() }
-        customOutputRoot = nil
-        customBackupsRoot = nil
-        customProductionRoot = nil
-        launchOutputRoot = nil
+        roots.withLock { $0 = Roots() }
     }
 }
 

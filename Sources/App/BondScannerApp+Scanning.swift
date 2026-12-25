@@ -250,21 +250,16 @@ extension BondScannerApp {
         panel.nameFieldStringValue = "bonds.csv"
         panel.allowedContentTypes = [.commaSeparatedText]
         panel.canCreateDirectories = true
-        let handleResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            guard let self = self, response == .OK, let url = panel.url else { return }
+        guard let window else { return }
+        Task { [weak self] in
+            guard await panel.beginSheetModal(for: window) == .OK, let url = panel.url, let self else { return }
+            let snapshot = records
             do {
-                try exportCSV(self.records, to: url)
-                ScanLog.shared.write("user exported csv count=\(self.records.count)")
-                self.status("Exported \(self.records.count) bond records to \(url.lastPathComponent).")
+                try await ExportCoordinator.shared.export(snapshot, to: url)
+                status("Exported \(snapshot.count) bond records to \(url.lastPathComponent).")
             } catch {
-                ScanLog.shared.write("csv export failed")
-                self.status("CSV export failed: \(error.localizedDescription)")
+                status("CSV export failed: \(error.localizedDescription)")
             }
-        }
-        if let window = window {
-            panel.beginSheetModal(for: window, completionHandler: handleResponse)
-        } else {
-            handleResponse(panel.runModal())
         }
     }
 
