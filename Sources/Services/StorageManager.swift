@@ -4,6 +4,7 @@ import Darwin
 import Foundation
 import ImageIO
 import SQLite3
+import UniformTypeIdentifiers
 
 var isTestModeActive: Bool {
     ProcessInfo.processInfo.environment["BONDSCANNER_TEST_MODE"] == "1" || NSClassFromString("XCTestCase") != nil
@@ -348,7 +349,11 @@ func writeRecords(_ records: [BondRecord]) throws {
 }
 
 func jpegData(_ image: CGImage) -> Data? {
-    return NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.93])
+    let data = NSMutableData()
+    guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+    CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.93] as CFDictionary)
+    guard CGImageDestinationFinalize(destination) else { return nil }
+    return data as Data
 }
 
 func cgImageFromFile(_ url: URL) -> CGImage? {

@@ -1,18 +1,29 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 import Vision
 #if canImport(FoundationModels)
     import FoundationModels
 #endif
 
-func textOCR(_ image: CGImage, fast: Bool, minimumTextHeight: Float = 0.007, alternateCount: Int = 1) -> [OCRLine] {
+func textOCR(_ image: CGImage, fast: Bool, minimumTextHeight: Float = 0.007, alternateCount: Int = 1, orientation: CGImagePropertyOrientation = .up, region: CGRect? = nil, rectangles: VNDetectRectanglesRequest? = nil) -> [OCRLine] {
+    guard !Task.isCancelled else { return [] }
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = fast ? .fast : .accurate
     request.usesLanguageCorrection = false
     request.recognitionLanguages = ["en-US"]
     request.minimumTextHeight = minimumTextHeight
-    let handler = VNImageRequestHandler(cgImage: image, options: [:])
-    do { try handler.perform([request]) } catch { return [] }
+    if let region { request.regionOfInterest = region }
+    let handler = VNImageRequestHandler(cgImage: image, orientation: orientation, options: [:])
+    var requests: [VNRequest] = [request]
+    if let rectangles { requests.append(rectangles) }
+    do {
+        try handler.perform(requests)
+    } catch {
+        // An optional rectangle request must never cost the accurate text pass.
+        guard rectangles != nil else { return [] }
+        return textOCR(image, fast: fast, minimumTextHeight: minimumTextHeight, alternateCount: alternateCount, orientation: orientation, region: region)
+    }
     let n = max(1, alternateCount)
     return (request.results ?? []).flatMap { obs -> [OCRLine] in
         obs.topCandidates(n).map { t in
@@ -76,11 +87,32 @@ func highConfidenceSerial(from lines: [OCRLine]) -> String {
     return ""
 }
 
+func paddedOCRRegion(_ rect: CGRect) -> CGRect? {
+    let bounds = CGRect(x: 0, y: 0, width: 1, height: 1)
+    let roi = rect.insetBy(dx: -0.04, dy: -0.04).intersection(bounds)
+    guard !roi.isNull, roi.width >= 0.2, roi.height >= 0.1, roi != bounds else { return nil }
+    return roi
+}
+
+@concurrent
+func liveProbe(_ image: CGImage, region: CGRect?) async -> (score: Int, lines: Int, found: Bool, serial: String) {
+    // Use ROI only for a positive upright detection. Retain the full four-way
+    // fallback for faint text, re-arming, and a misidentified rectangle.
+    if let region, let roi = paddedOCRRegion(region) {
+        let lines = textOCR(image, fast: true, region: roi)
+        let score = orientationScore(lines) + 25
+        if lines.count >= 4, score >= 52, bondTextSignal(lines) {
+            return (score, lines.count, true, highConfidenceSerial(from: lines))
+        }
+    }
+    return probeForBond(image)
+}
+
 func probeForBond(_ image: CGImage) -> (score: Int, lines: Int, found: Bool, serial: String) {
     var best = (score: -1, lines: 0, found: false, serial: "")
-    for orientation in [1, 3, 6, 8] {
-        guard let candidate = rotateCG(image, exif: orientation) else { continue }
-        let lines = textOCR(candidate, fast: true)
+    for orientation: CGImagePropertyOrientation in [.up, .down, .right, .left] {
+        guard !Task.isCancelled else { break }
+        let lines = autoreleasepool { textOCR(image, fast: true, orientation: orientation) }
         let signal = bondTextSignal(lines)
         let score = orientationScore(lines) + (signal ? 25 : 0)
         let serial = highConfidenceSerial(from: lines)
@@ -263,40 +295,49 @@ func parseDeterministically(_ lines: [OCRLine]) -> BondRecord {
 }
 
 func scanImage(_ image: CGImage, focusIssueDate: Bool = false, recentIssueDates: [(month: String, year: String)] = []) -> OCRResult {
-    var candidates: [(image: CGImage, rectified: Bool, label: String)] = []
-    let rectangles = rectangleCandidates(image)
-    for (index, rectangle) in rectangles.prefix(3).enumerated() {
-        if let corrected = rectify(image, using: rectangle) {
-            candidates.append((corrected, true, "rect\(index + 1)"))
-        }
-    }
-    if let cropped = fallbackBondCrop(image) {
-        candidates.append((cropped, false, "center"))
-    }
-    candidates.append((image, false, "full"))
-
     var bestImage = image
     var bestScore = -1
     var bestRectified = false
     var bestLabel = "full"
-    for candidate in candidates {
-        for orientation in [1, 3, 6, 8] {
-            guard let rotated = rotateCG(candidate.image, exif: orientation) else { continue }
-            let lines = textOCR(rotated, fast: true)
-            let score = orientationScore(lines) + (bondTextSignal(lines) ? 25 : 0)
-            if score > bestScore {
-                bestScore = score
-                bestImage = rotated
-                bestRectified = candidate.rectified
-                bestLabel = "\(candidate.label)/orientation\(orientation)"
-            }
+    var bestSignal = false
+    var candidateCount = 0
+
+    func scoreCandidate(_ candidate: CGImage, rectified: Bool, label: String) {
+        candidateCount += 1
+        for orientation: CGImagePropertyOrientation in [.up, .down, .right, .left] {
+            guard !Task.isCancelled else { return }
+            let lines = autoreleasepool { textOCR(candidate, fast: true, orientation: orientation) }
+            let signal = bondTextSignal(lines)
+            let score = orientationScore(lines) + (signal ? 25 : 0)
+            guard score > bestScore else { continue }
+            // Only materialize a rotation if it will be used for accurate OCR.
+            guard let rotated = orientation == .up ? candidate : rotateCG(candidate, exif: Int(orientation.rawValue)) else { continue }
+            bestImage = rotated
+            bestScore = score
+            bestSignal = signal
+            bestRectified = rectified
+            bestLabel = "\(label)/orientation\(orientation.rawValue)"
         }
     }
 
+    for (index, rectangle) in rectangleCandidates(image).prefix(3).enumerated() {
+        guard !Task.isCancelled else { break }
+        autoreleasepool {
+            if let corrected = rectify(image, using: rectangle) {
+                scoreCandidate(corrected, rectified: true, label: "rect\(index + 1)")
+            }
+        }
+    }
+    if let crop = fallbackBondCrop(image) {
+        scoreCandidate(crop, rectified: false, label: "center")
+    }
+    scoreCandidate(image, rectified: false, label: "full")
+
     var selectedImage = bestImage
-    var finalLines = textOCR(bestImage, fast: false)
+    let rectangles = bondRectangleRequest()
+    var finalLines = textOCR(bestImage, fast: false, rectangles: rectangles)
     var finalScore = orientationScore(finalLines)
-    let adaptiveImage = effectiveEnhancedImage(bestImage, region: detectBond(bestImage)) ?? autoContrastAdjustedImage(bestImage, region: nil)
+    let adaptiveImage = effectiveEnhancedImage(bestImage, region: rankedRectangles(rectangles, image: bestImage).first?.boundingBox) ?? autoContrastAdjustedImage(bestImage, region: nil)
     let adaptiveLines = adaptiveImage.map { textOCR($0, fast: false) } ?? []
     if let adaptive = adaptiveImage {
         let adaptiveScore = orientationScore(adaptiveLines)
@@ -434,8 +475,8 @@ func scanImage(_ image: CGImage, focusIssueDate: Bool = false, recentIssueDates:
 
     result.status = ""
     applyRequiredStatus(&result)
-    let recognized = bondTextSignal(finalLines) || bondTextSignal(textOCR(bestImage, fast: true))
-    ScanLog.shared.write("scan candidates=\(candidates.count) best=\(bestLabel) hunt_score=\(bestScore) final_score=\(finalScore) ocr_lines=\(finalLines.count) rectified=\(bestRectified) bond_text=\(recognized) fields_complete=\(requiredFieldsComplete(result)) denom=\(result.denomination.isEmpty ? "none" : "set") serial_conf=\(result.fieldConfidence?["serial"] ?? "none")")
+    let recognized = bondTextSignal(finalLines) || bestSignal
+    ScanLog.shared.write("scan candidates=\(candidateCount) best=\(bestLabel) hunt_score=\(bestScore) final_score=\(finalScore) ocr_lines=\(finalLines.count) rectified=\(bestRectified) bond_text=\(recognized) fields_complete=\(requiredFieldsComplete(result)) denom=\(result.denomination.isEmpty ? "none" : "set") serial_conf=\(result.fieldConfidence?["serial"] ?? "none")")
     return OCRResult(record: result, image: selectedImage, originalImage: image,
                      huntScore: max(bestScore, finalScore), lineCount: finalLines.count,
                      rectified: bestRectified, bondTextFound: recognized)

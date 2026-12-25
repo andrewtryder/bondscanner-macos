@@ -91,6 +91,7 @@ extension BondScannerApp {
     private func clearCamera() {
         captureDevice = nil
         latestImage = nil
+        huntTask?.cancel()
         activeHuntToken = nil
         pendingReconnectionDeviceID = nil
         photoCaptureSupported = false
@@ -124,6 +125,7 @@ extension BondScannerApp {
         cancelInFlightCaptures(reason: "switching to \(descriptor.localizedName)")
 
         latestImage = nil
+        huntTask?.cancel()
         activeHuntToken = nil
         cameraController.start(descriptor, generation: generation)
     }

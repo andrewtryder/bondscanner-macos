@@ -113,8 +113,10 @@ final class BondScannerApp: NSObject, NSApplicationDelegate {
     var priorRect: CGRect?
     var stableFrames = 0
     var keyMonitor: Any?
-    let analysisQueue = DispatchQueue(label: "bondscanner.analysis", qos: .userInitiated)
-    let ocrQueue = DispatchQueue(label: "bondscanner.ocr", qos: .userInitiated)
+    var ocrService: any PhotoRecognizing = PhotoRecognizer()
+    var ocrTask: Task<Void, Never>?
+    var activeOCRID: String?
+    var huntTask: Task<Void, Never>?
     let saveQueue = DispatchQueue(label: "bondscanner.save", qos: .userInitiated)
     struct PhotoRequestInfo {
         let transactionId: UUID
@@ -127,17 +129,6 @@ final class BondScannerApp: NSObject, NSApplicationDelegate {
     }
 
     var photoRequests: [Int64: PhotoRequestInfo] = [:]
-
-    struct OCRJobContext {
-        let id: String
-        let originalURL: URL
-        let automatic: Bool
-        let focusIssueDate: Bool
-        let recentIssueDates: [(month: String, year: String)]
-        let captureRequestedAt: TimeInterval
-        let enqueuedAt: TimeInterval
-        var bracketedExposures: [(biasEV: Float, url: URL, relativePath: String)] = []
-    }
 
     var ocrPending: [OCRJobContext] = []
     var ocrBusy = false
@@ -289,6 +280,9 @@ final class BondScannerApp: NSObject, NSApplicationDelegate {
         }
         ScanLog.shared.write("app quit")
         flushAutomaticExports(records: records)
+        huntTask?.cancel()
+        ocrPending.removeAll()
+        ocrTask?.cancel()
         discoveryTask?.cancel()
         cameraController.stop()
         if let keyMonitor = keyMonitor {

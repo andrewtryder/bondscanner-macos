@@ -1708,4 +1708,43 @@ final class CameraAndExposureTests: XCTestCase {
         app.handleCameraEvent(.frame(2, frame, nil, nil))
         XCTAssertNotNil(app.latestImage)
     }
+
+    func testLiveRegionClipsToVisionBoundsAndRejectsTinyRegions() throws {
+        let roi = try XCTUnwrap(paddedOCRRegion(CGRect(x: 0, y: 0.5, width: 0.6, height: 0.5)))
+        XCTAssertEqual(roi.minX, 0)
+        XCTAssertEqual(roi.maxY, 1)
+        XCTAssertNil(paddedOCRRegion(.zero))
+        XCTAssertNil(paddedOCRRegion(CGRect(x: 0, y: 0, width: 1, height: 1)))
+    }
+
+    @MainActor
+    func testCancelledOCRDoesNotPublishOrBlockNextJob() async throws {
+        struct Stub: PhotoRecognizing {
+            func recognize(_ job: OCRJobContext) async throws -> PhotoReading {
+                // Simulate a Vision call that completes despite cancellation.
+                PhotoReading(record: emptyBondRecord(id: job.id, capturedAt: ""), rectified: false, processedJPEG: nil, alternates: [])
+            }
+
+            func reprocess(_ url: URL) async throws -> BondRecord {
+                throw CancellationError()
+            }
+        }
+
+        let app = BondScannerApp()
+        app.ocrService = Stub()
+        let original = emptyBondRecord(id: "first", capturedAt: "")
+        app.records = [original]
+        app.enqueueOCR(id: original.id, originalURL: tempDir, automatic: false)
+        let first = try XCTUnwrap(app.ocrTask)
+        app.enqueueOCR(id: "removed", originalURL: tempDir, automatic: false)
+        app.cancelOCR(for: "removed")
+        app.enqueueOCR(id: "second", originalURL: tempDir, automatic: false)
+        app.cancelOCR(for: original.id)
+        await first.value
+        await app.ocrTask?.value
+        XCTAssertEqual(app.records, [original])
+        XCTAssertTrue(app.ocrPending.isEmpty)
+        XCTAssertFalse(app.ocrBusy)
+        XCTAssertNil(app.activeOCRID)
+    }
 }

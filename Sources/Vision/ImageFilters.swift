@@ -423,7 +423,7 @@ func bondRectangleScore(_ rectangle: VNRectangleObservation, image: CGImage) -> 
 
 /// Read broad potential outlines (front/back, rotated, different denominations).
 /// Prefer a bond-shaped rectangle (~2.1–2.4:1) over a long thin ruler.
-func rectangleCandidates(_ image: CGImage) -> [VNRectangleObservation] {
+func bondRectangleRequest() -> VNDetectRectanglesRequest {
     let request = VNDetectRectanglesRequest()
     // Detection is slightly broader than the bond window so perspective-skewed
     // bonds still appear; bondRectangleScore then drops rulers.
@@ -433,8 +433,18 @@ func rectangleCandidates(_ image: CGImage) -> [VNRectangleObservation] {
     request.minimumConfidence = 0.18
     request.quadratureTolerance = 43
     request.maximumObservations = 12
+    return request
+}
+
+func rectangleCandidates(_ image: CGImage) -> [VNRectangleObservation] {
+    guard !Task.isCancelled else { return [] }
+    let request = bondRectangleRequest()
     do { try VNImageRequestHandler(cgImage: image, options: [:]).perform([request]) }
     catch { ScanLog.shared.write("rectangle detection exception; falling back to text"); return [] }
+    return rankedRectangles(request, image: image)
+}
+
+func rankedRectangles(_ request: VNDetectRectanglesRequest, image: CGImage) -> [VNRectangleObservation] {
     let scored = (request.results ?? []).map { ($0, bondRectangleScore($0, image: image)) }
         .filter { $0.1 > 0 }
         .sorted { $0.1 > $1.1 }

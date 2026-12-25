@@ -49,11 +49,25 @@ enum MultiExposureOCREvaluator {
         bracketedResults: [(biasEV: Float, result: OCRResult, photoRel: String)],
         baseRecord: BondRecord
     ) -> EvaluationResult {
+        evaluateReadings(
+            baselineResult: baselineResult.record,
+            baselinePhotoRel: baselinePhotoRel,
+            bracketedResults: bracketedResults.map { ExposureReading(biasEV: $0.biasEV, record: $0.result.record, photoRel: $0.photoRel) },
+            baseRecord: baseRecord
+        )
+    }
+
+    static func evaluateReadings(
+        baselineResult: BondRecord,
+        baselinePhotoRel: String,
+        bracketedResults: [ExposureReading],
+        baseRecord: BondRecord
+    ) -> EvaluationResult {
         var record = baseRecord
         let userConfirmed = Set(record.userConfirmedFields ?? [])
 
         // Populate baseline values first for unconfirmed fields
-        let baseRec = baselineResult.record
+        let baseRec = baselineResult
         if !userConfirmed.contains("series") {
             record.series = baseRec.series
         }
@@ -127,7 +141,7 @@ enum MultiExposureOCREvaluator {
         var reviewReasons = Set(record.reviewReasons ?? [])
 
         for bracket in bracketedResults {
-            let altRec = bracket.result.record
+            let altRec = bracket.record
             let bias = bracket.biasEV
             let photoPath = bracket.photoRel
 
@@ -306,7 +320,7 @@ enum MultiExposureOCREvaluator {
 
     private static func reconcileIssueDate(
         context: inout ReconciliationContext,
-        bracketedResults: [(biasEV: Float, result: OCRResult, photoRel: String)],
+        bracketedResults: [ExposureReading],
         userConfirmed: Set<String>
     ) {
         let canEditMonth = !userConfirmed.contains("issueMonth") && !userConfirmed.contains("issueDate")
@@ -318,7 +332,7 @@ enum MultiExposureOCREvaluator {
 
         // 1. Check all brackets for any conflicting validated month/year readings against non-empty baseline.
         for bracket in bracketedResults {
-            let altRec = bracket.result.record
+            let altRec = bracket.record
             let bias = bracket.biasEV
             let effectiveSeries = !context.record.series.isEmpty ? context.record.series : altRec.series
             let altMonth = altRec.issueMonth.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -360,7 +374,7 @@ enum MultiExposureOCREvaluator {
         // 2. Prefer a complete, validated, high-confidence (month, year) pair from a single bracket exposure.
         if canEditMonth, canEditYear {
             for bracket in bracketedResults {
-                let altRec = bracket.result.record
+                let altRec = bracket.record
                 let bias = bracket.biasEV
                 let photoPath = bracket.photoRel
                 let effectiveSeries = !context.record.series.isEmpty ? context.record.series : altRec.series
@@ -407,7 +421,7 @@ enum MultiExposureOCREvaluator {
 
         // 3. No single exposure provided a complete pair; enrich missing components cautiously.
         for bracket in bracketedResults {
-            let altRec = bracket.result.record
+            let altRec = bracket.record
             let bias = bracket.biasEV
             let photoPath = bracket.photoRel
             let source = "exposure_\(String(format: "%+.1f", bias))EV"
