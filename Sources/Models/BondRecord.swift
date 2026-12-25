@@ -53,4 +53,10 @@ struct BondRecord: Codable, Equatable, Sendable {
     var revision: Int?
     /// Unverified, local-only AI review output. It is intentionally separate from bond fields.
     var aiAnalysis: BondAIAnalysis?
+
+    /// Older collections could flag a record without storing the reason.
+    mutating func restoreLegacyReviewReasonIfNeeded() {
+        guard status == "REVIEW", (reviewReasons ?? []).isEmpty else { return }
+        reviewReasons = ["legacy_review: manual verification required"]
+    }
 }
