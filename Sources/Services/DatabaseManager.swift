@@ -64,13 +64,6 @@ final class DatabaseManager {
         try DatabaseManager(url: memoryURL(), inMemory: true)
     }
 
-    @discardableResult
-    static func initializeShared(url: URL = databaseURL) throws -> DatabaseManager {
-        let manager = try DatabaseManager(url: url)
-        registry.withLockUnchecked { $0 = manager }
-        return manager
-    }
-
     static var shared: DatabaseManager {
         registry.withLockUnchecked { current in
             if let current { return current }

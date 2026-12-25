@@ -242,8 +242,4 @@ extension ReviewEditorView {
     var isShowingConflictBanner: Bool {
         !conflictBox.isHidden
     }
-
-    var isShowingSuggestionsBanner: Bool {
-        !suggestionsBox.isHidden
-    }
 }

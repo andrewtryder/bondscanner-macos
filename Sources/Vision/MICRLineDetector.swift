@@ -19,7 +19,7 @@ import CoreGraphics
 import Foundation
 import Vision
 
-public struct MICRLineAnalysis: Codable, Equatable {
+public struct MICRLineAnalysis: Codable, Equatable, Sendable {
     public let isCompatibleEra: Bool
     public let micrLineFound: Bool
     public let routingNumberMatched: Bool

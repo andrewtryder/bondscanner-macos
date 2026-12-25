@@ -165,12 +165,6 @@ final class CaptureTransactionCoordinator {
         return false
     }
 
-    var activeTransaction: CaptureTransaction? {
-        lock.lock()
-        defer { lock.unlock() }
-        return currentTransaction
-    }
-
     func isTransactionActive(id: UUID) -> Bool {
         lock.lock()
         defer { lock.unlock() }
