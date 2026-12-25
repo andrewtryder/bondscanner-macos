@@ -1406,4 +1406,16 @@ final class DataSafetyAndRetentionTests: XCTestCase {
         XCTAssertEqual(csv, formatCSV(for: [row]))
         XCTAssertTrue(csv.contains("\"'=1+1\""))
     }
+
+    @MainActor
+    func testProcessedImageNeverReplacesSharedOriginalPath() throws {
+        let original = createDummyImageFile(named: "only.jpg")
+        let before = try Data(contentsOf: original.url)
+        let app = BondScannerApp()
+        app.writeProcessedImage(Data("replacement".utf8), to: original.relPath, fallbackSource: original.relPath)
+        app.writeProcessedImage(nil, to: original.relPath, fallbackSource: original.relPath)
+        XCTAssertEqual(try Data(contentsOf: original.url), before)
+        app.writeProcessedImage(nil, to: "photos/derived.jpg", fallbackSource: original.relPath)
+        XCTAssertEqual(try Data(contentsOf: testPhotosDir.appendingPathComponent("derived.jpg")), before)
+    }
 }

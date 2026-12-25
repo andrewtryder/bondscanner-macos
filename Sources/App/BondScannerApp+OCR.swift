@@ -93,11 +93,7 @@ extension BondScannerApp {
         updated.status = "REVIEW"
         updated.notes = message
         updated.revision = (updated.revision ?? 0) + 1
-        let dest = outputRoot.appendingPathComponent(updated.photo)
-        let src = outputRoot.appendingPathComponent(updated.sourcePhoto)
-        if !FileManager.default.fileExists(atPath: dest.path) {
-            try? FileManager.default.copyItem(at: src, to: dest)
-        }
+        writeProcessedImage(nil, to: updated.photo, fallbackSource: updated.sourcePhoto)
         var proposed = records
         proposed[index] = updated
         do {
@@ -116,25 +112,23 @@ extension BondScannerApp {
     }
 
     func writeProcessedImage(_ data: Data?, to relative: String, fallbackSource: String) {
-        guard !relative.isEmpty else { return }
-        let dest = outputRoot.appendingPathComponent(relative)
-        let original = outputRoot.appendingPathComponent(fallbackSource)
+        // Legacy rows can point both fields at the one surviving original.
+        guard relative.hasPrefix("photos/"),
+              let dest = try? DatabaseManager.validatePhotoDestination(for: relative, within: photosRoot),
+              let original = try? PathSecurity.validateSafeRelativePath(fallbackSource, within: outputRoot),
+              !isProductionStorageProtected(destination: dest),
+              dest.resolvingSymlinksInPath().path.caseInsensitiveCompare(original.resolvingSymlinksInPath().path) != .orderedSame
+        else { return }
         do {
             try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
             if let data {
                 try data.write(to: dest, options: .atomic)
-            } else if !fallbackSource.isEmpty, FileManager.default.fileExists(atPath: original.path) {
-                if FileManager.default.fileExists(atPath: dest.path) {
-                    try FileManager.default.removeItem(at: dest)
-                }
+            } else if !FileManager.default.fileExists(atPath: dest.path) {
                 try FileManager.default.copyItem(at: original, to: dest)
             }
         } catch {
-            ScanLog.shared.write("processed photograph write issue; original is preserved")
-            if !FileManager.default.fileExists(atPath: dest.path),
-               !fallbackSource.isEmpty,
-               FileManager.default.fileExists(atPath: original.path)
-            {
+            ScanLog.shared.write("Processed photo write failed. Original preserved.")
+            if !FileManager.default.fileExists(atPath: dest.path) {
                 try? FileManager.default.copyItem(at: original, to: dest)
             }
         }
