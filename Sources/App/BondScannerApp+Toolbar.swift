@@ -100,6 +100,10 @@ extension BondScannerApp: NSToolbarDelegate {
 
     private func wrap(_ button: NSButton, id: NSToolbarItem.Identifier, label: String, tooltip: String, action: Selector) -> NSToolbarItem {
         let item = NSToolbarItem(itemIdentifier: id)
+        button.setAccessibilityLabel(label)
+        button.setAccessibilityHelp(tooltip)
+        button.toolTip = tooltip
+        button.focusRingType = .exterior
         item.view = button
         item.label = label
         item.paletteLabel = label

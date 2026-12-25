@@ -1,5 +1,6 @@
 import AppKit
 
+@MainActor
 protocol ReviewEditorViewDelegate: AnyObject {
     @discardableResult
     func reviewEditorDidRequestSave(_ editor: ReviewEditorView, andNext: Bool) -> Bool
@@ -546,6 +547,8 @@ final class ReviewEditorView: NSView, NSTextFieldDelegate {
 
         let tf = NSTextField()
         tf.font = monospaced ? .monospacedSystemFont(ofSize: 12.5, weight: .medium) : .systemFont(ofSize: 12)
+        tf.setAccessibilityLabel(text)
+        tf.focusRingType = .exterior
         tf.delegate = self
         tf.identifier = NSUserInterfaceItemIdentifier(key)
         tf.translatesAutoresizingMaskIntoConstraints = false
@@ -607,6 +610,7 @@ final class ReviewEditorView: NSView, NSTextFieldDelegate {
         for opt in options {
             popup.addItem(withTitle: opt.isEmpty ? "(None)" : opt)
         }
+        popup.setAccessibilityLabel(text)
         popup.controlSize = .regular
         popup.target = self
         popup.action = #selector(popupChanged(_:))
@@ -676,6 +680,7 @@ final class ReviewEditorView: NSView, NSTextFieldDelegate {
         for m in months {
             monthPopup.addItem(withTitle: m)
         }
+        monthPopup.setAccessibilityLabel("Issue month")
         monthPopup.target = self
         monthPopup.action = #selector(popupChanged(_:))
         monthPopup.identifier = NSUserInterfaceItemIdentifier("issueMonth")
@@ -685,6 +690,8 @@ final class ReviewEditorView: NSView, NSTextFieldDelegate {
         let yearTf = NSTextField()
         yearTf.placeholderString = "YYYY (e.g. 1995)"
         yearTf.font = .monospacedSystemFont(ofSize: 12.5, weight: .medium)
+        yearTf.setAccessibilityLabel("Issue year")
+        yearTf.focusRingType = .exterior
         yearTf.delegate = self
         yearTf.identifier = NSUserInterfaceItemIdentifier("issueYear")
         textFields["issueYear"] = yearTf

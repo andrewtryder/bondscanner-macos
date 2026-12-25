@@ -108,6 +108,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 1. Editing and Saving Fields
 
+    @MainActor
     func testEditingAndSavingFields() throws {
         let rec = makeSampleRecord(status: "REVIEW", reviewReasons: ["missing_required: serial"])
         try testDb.upsertRecord(rec)
@@ -133,6 +134,7 @@ final class ReviewWorkflowTests: XCTestCase {
         XCTAssertEqual(loaded.first?.owner, "Jane Smith")
     }
 
+    @MainActor
     func testAIReviewPersistsSuggestionsSeparatelyFromBondFields() async throws {
         var rec = makeSampleRecord(serial: "C123456789OEE", status: "REVIEW")
         rec.revision = 7
@@ -151,6 +153,7 @@ final class ReviewWorkflowTests: XCTestCase {
         XCTAssertEqual(updated.aiAnalysis?.suggestions.first?.proposedValue, "C1234567890EE")
     }
 
+    @MainActor
     func testSuspendedAIAdvancesAfterRecordIsDeletedDuringInference() async throws {
         var first = makeSampleRecord(id: "first", status: "REVIEW")
         var second = makeSampleRecord(id: "second", status: "REVIEW")
@@ -185,6 +188,7 @@ final class ReviewWorkflowTests: XCTestCase {
         XCTAssertEqual(coordinator.allRecords.first?.aiAnalysis?.recordRevision, second.revision)
     }
 
+    @MainActor
     func testSuspendedAIRejectsRevisionChangedDuringInference() async throws {
         var record = makeSampleRecord(status: "REVIEW")
         record.revision = 10
@@ -207,6 +211,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 2. Manual Field Confirmation
 
+    @MainActor
     func testManualFieldConfirmationSatisfiesConfidence() {
         var rec = makeSampleRecord(
             serial: "C1234567890EE",
@@ -225,6 +230,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 3. Review Reason Resolution
 
+    @MainActor
     func testReviewReasonResolution() throws {
         let rec = makeSampleRecord(
             status: "REVIEW",
@@ -248,6 +254,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 4. Legacy REVIEW Records Preserved
 
+    @MainActor
     func testLegacyReviewRecordsPreserved() {
         var legacy = makeSampleRecord(status: "REVIEW", reviewReasons: nil)
         legacy.userConfirmedFields = nil
@@ -261,6 +268,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 5. Save & Next Navigation
 
+    @MainActor
     func testSaveAndNextNavigation() throws {
         let rec1 = makeSampleRecord(id: "rec1", serial: "C1111111111EE", status: "REVIEW")
         let rec2 = makeSampleRecord(id: "rec2", serial: "C2222222222EE", status: "REVIEW")
@@ -289,6 +297,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 6. Selection Stability During Asynchronous Updates
 
+    @MainActor
     func testSelectionStabilityDuringAsynchronousUpdates() throws {
         let recA = makeSampleRecord(id: "recA", serial: "C1111111111EE")
         let recB = makeSampleRecord(id: "recB", serial: "C2222222222EE")
@@ -307,6 +316,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 7. Validation After Field Edits
 
+    @MainActor
     func testValidationAfterFieldEdits() {
         var rec = makeSampleRecord(serial: "C12345678E", series: "E", denom: "100", month: "05", year: "1995")
         let reportInvalid = BondValidationRules.validateBond(record: rec)
@@ -322,6 +332,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 8. Duplicate Keep Separate
 
+    @MainActor
     func testDuplicateKeepSeparate() throws {
         let rec1 = makeSampleRecord(id: "rec1", serial: "C1234567890EE", status: "REVIEW")
         let rec2 = makeSampleRecord(id: "rec2", serial: "C123456789OEE", status: "REVIEW")
@@ -341,6 +352,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 9. Duplicate Consolidation Atomic Merge
 
+    @MainActor
     func testDuplicateConsolidationAtomicMerge() throws {
         var primary = makeSampleRecord(id: "prim", serial: "C1234567890EE", status: "REVIEW")
         primary.photo = "photos/photo_prim.jpg"
@@ -378,6 +390,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 10. Atomic Merge Failure and Rollback
 
+    @MainActor
     func testAtomicMergeFailureAndRollback() throws {
         let primary = makeSampleRecord(id: "p1", serial: "C1234567890EE")
         let duplicate = makeSampleRecord(id: "d1", serial: "C123456789OEE")
@@ -400,6 +413,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 11. Database Persistence Across Restart
 
+    @MainActor
     func testDatabasePersistenceAcrossRestart() throws {
         let rec = makeSampleRecord(id: "persist1", serial: "C5555555555EE", status: "REVIEW")
         try testDb.upsertRecord(rec)
@@ -421,6 +435,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 12. Export Freshness After Review Changes
 
+    @MainActor
     func testExportFreshnessAfterReviewChanges() throws {
         let rec = makeSampleRecord(id: "exp1", serial: "C9999999999EE", status: "REVIEW")
         try testDb.upsertRecord(rec)
@@ -442,6 +457,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 13. Stalled Processing Recovery
 
+    @MainActor
     func testStalledProcessingRecovery() throws {
         let stalled = makeSampleRecord(id: "stall1", status: "PROCESSING")
         try testDb.upsertRecord(stalled)
@@ -456,6 +472,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 14. Unsaved Draft Survives Unrelated OCR Completion & Detects Concurrent Conflict
 
+    @MainActor
     func testUnsavedDraftSurvivesUnrelatedOCRCompletion() throws {
         let recA = makeSampleRecord(id: "recA", serial: "C1111111111EE", status: "REVIEW")
         let recB = makeSampleRecord(id: "recB", serial: "C2222222222EE", status: "REVIEW")
@@ -503,6 +520,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 15. Unsaved Draft Survives Review Queue Refresh
 
+    @MainActor
     func testUnsavedDraftSurvivesReviewQueueRefresh() throws {
         let rec1 = makeSampleRecord(id: "rec1", serial: "C1111111111EE", status: "REVIEW", reviewReasons: ["missing_required: serial"])
         let rec2 = makeSampleRecord(id: "rec2", serial: "C2222222222EE", status: "REVIEW", reviewReasons: ["near_match: rec1"])
@@ -530,6 +548,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 16. Failed Save Prevents Navigation and Window Closure
 
+    @MainActor
     func testFailedSavePreventsNavigationAndWindowClosure() throws {
         let rec1 = makeSampleRecord(id: "rec1", serial: "C1111111111EE", status: "REVIEW")
         let rec2 = makeSampleRecord(id: "rec2", serial: "C2222222222EE", status: "REVIEW")
@@ -567,6 +586,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 17. Save & Next Traversal With Unresolved and Resolved Records
 
+    @MainActor
     func testSaveAndNextTraversalWithUnresolvedAndResolvedRecords() throws {
         let rec1 = makeSampleRecord(id: "rec1", serial: "C1111111111EE", status: "REVIEW", reviewReasons: ["legacy_review: manual verification required"])
         let rec2 = makeSampleRecord(id: "rec2", serial: "C2222222222EE", status: "REVIEW", reviewReasons: ["legacy_review: manual verification required"])
@@ -616,6 +636,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 18. Keep Separate Clears Specific Near-Match Reasons & Prevents Re-Flagging
 
+    @MainActor
     func testKeepSeparateClearsSpecificNearMatchReasons() throws {
         var rec1 = makeSampleRecord(
             id: "cand-alpha-1111",
@@ -663,6 +684,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 19. Keep Separate Rollback on Second Record Update Failing
 
+    @MainActor
     func testKeepSeparateRollbackOnSecondRecordUpdateFailing() throws {
         let rec1 = makeSampleRecord(
             id: "ks-rec-1",
@@ -710,6 +732,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 20. Duplicate Merge With Conflicting Confirmed Values
 
+    @MainActor
     func testDuplicateMergeWithConflictingConfirmedValues() throws {
         var primary = makeSampleRecord(id: "merge-prim", serial: "C1234567890EE", status: "REVIEW")
         primary.owner = "Alice Confirmed"
@@ -842,6 +865,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 22. Shortcut Routing With an Active Text Field
 
+    @MainActor
     func testShortcutRoutingWithActiveTextField() throws {
         var rec1 = makeSampleRecord(id: "short-1", serial: "C1111111111EE", status: "REVIEW")
         rec1.fieldConfidence = ["serial": "uncertain", "denomination": "high", "issueDate": "high"]
@@ -920,6 +944,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 23. Full Review State Survives App Restart
 
+    @MainActor
     func testReviewStateSurvivesAppRestart() throws {
         var rec1 = makeSampleRecord(
             id: "restart-1",
@@ -1128,6 +1153,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 32. Delete Record From Review Coordinator and UI
 
+    @MainActor
     func testDeleteRecordRemovesFromDatabaseAndQueue() throws {
         StorageConfiguration.shared.setCustomRoots(outputRoot: tempDir, backupsRoot: tempDir.appendingPathComponent("backups"))
         defer { StorageConfiguration.shared.resetToDefaults() }
@@ -1166,6 +1192,7 @@ final class ReviewWorkflowTests: XCTestCase {
         XCTAssertEqual(coordinator.queuedRecords.map(\.id), ["rec1", "rec3"])
     }
 
+    @MainActor
     func testDeleteRecordViaControllerWithConfirmation() throws {
         StorageConfiguration.shared.setCustomRoots(outputRoot: tempDir, backupsRoot: tempDir.appendingPathComponent("backups"))
         defer { StorageConfiguration.shared.resetToDefaults() }
@@ -1192,6 +1219,7 @@ final class ReviewWorkflowTests: XCTestCase {
         XCTAssertEqual(coordinator.currentRecordId, "rec2", "Queue must advance to the next record")
     }
 
+    @MainActor
     func testDeleteLastRecordShowsQueueCompleted() throws {
         StorageConfiguration.shared.setCustomRoots(outputRoot: tempDir, backupsRoot: tempDir.appendingPathComponent("backups"))
         defer { StorageConfiguration.shared.resetToDefaults() }
@@ -1211,6 +1239,7 @@ final class ReviewWorkflowTests: XCTestCase {
         XCTAssertFalse(controller.editorView.completionBox.isHidden)
     }
 
+    @MainActor
     func testDeleteKeyEquivalentTriggersDelete() throws {
         StorageConfiguration.shared.setCustomRoots(outputRoot: tempDir, backupsRoot: tempDir.appendingPathComponent("backups"))
         defer { StorageConfiguration.shared.resetToDefaults() }
@@ -1244,6 +1273,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 33. Legacy Review Auto-Resolve and Specific Reason Display
 
+    @MainActor
     func testLegacyReviewAutoResolvesWhenFieldsConfirmed() {
         var rec = makeSampleRecord(
             status: "REVIEW",
@@ -1257,6 +1287,7 @@ final class ReviewWorkflowTests: XCTestCase {
         XCTAssertNil(rec.reviewReasons)
     }
 
+    @MainActor
     func testLegacyReviewDisplaysHistoricalNoteInBanner() {
         var rec = makeSampleRecord(
             status: "REVIEW",
@@ -1281,6 +1312,7 @@ final class ReviewWorkflowTests: XCTestCase {
 
     // MARK: - 34. Photo Viewer Hover Loupe & Gesture Zoom
 
+    @MainActor
     func testPhotoViewHoverLoupeAndGestureZoom() throws {
         let photoView = ReviewPhotoView(frame: NSRect(x: 0, y: 0, width: 600, height: 500))
 
@@ -1322,5 +1354,21 @@ final class ReviewWorkflowTests: XCTestCase {
         XCTAssertFalse(photoView.loupeEnabled)
         loupeBtn.performClick(nil)
         XCTAssertTrue(photoView.loupeEnabled)
+    }
+
+    @MainActor
+    func testImageLoaderBoundsPreviewButPreservesLoupeResolution() async throws {
+        let bitmap = try XCTUnwrap(CGContext(data: nil, width: 512, height: 256, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let image = try XCTUnwrap(bitmap.makeImage())
+        let url = tempDir.appendingPathComponent("synthetic.jpg")
+        try XCTUnwrap(jpegData(image)).write(to: url)
+        let loader = ReviewImageLoader(previewLimit: 128)
+        let preview = await loader.load(url)
+        let full = await loader.load(url, detail: true)
+        XCTAssertEqual(preview?.pixels.width, 128)
+        XCTAssertEqual(preview?.size, full?.size)
+        XCTAssertEqual(full?.pixels.width, 512)
+        XCTAssertEqual(full?.needsDetail, false)
     }
 }
