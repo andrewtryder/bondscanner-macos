@@ -56,18 +56,10 @@ final class StorageConfiguration: Sendable {
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("BondScans", isDirectory: true)
     }
 
-    func setCustomOutputRoot(_ url: URL?) {
-        roots.withLock { $0.customOutputRoot = url }
-    }
-
     /// Called before startup initializes the database or other collection services.
     /// Never change this in response to a Settings action during a running session.
     func setLaunchOutputRoot(_ url: URL) {
         roots.withLock { $0.launchOutputRoot = url }
-    }
-
-    func setCustomBackupsRoot(_ url: URL?) {
-        roots.withLock { $0.customBackupsRoot = url }
     }
 
     func setCustomProductionRoot(_ url: URL?) {
@@ -329,11 +321,6 @@ func deleteRecordLive(id: String, allRecords: [BondRecord]) throws {
 func mergeRecordLive(deleteId: String, updatedRecord: BondRecord, allRecords: [BondRecord], sortOrder: Int? = nil) throws {
     try DatabaseManager.shared.atomicMerge(deleteId: deleteId, updatedRecord: updatedRecord, sortOrder: sortOrder)
     scheduleAutomaticExports(records: allRecords)
-}
-
-func writeRecords(_ records: [BondRecord]) throws {
-    try DatabaseManager.shared.upsertRecords(records)
-    scheduleAutomaticExports(records: records)
 }
 
 func jpegData(_ image: CGImage) -> Data? {

@@ -18,6 +18,10 @@ jobs:
   build:
     runs-on: xcode-27
     timeout-minutes: 30
+    outputs:
+      kind: ${{ steps.intent.outputs.kind }}
+      version: ${{ steps.package.outputs.version }}
+      archs: ${{ steps.package.outputs.archs }}
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
     steps:
@@ -35,7 +39,7 @@ jobs:
       - name: Build Release
         run: |
           xcodebuild -quiet -project BondScanner.xcodeproj -scheme BondScanner \
-            -configuration Release -destination 'generic/platform=macOS' build
+            -derivedDataPath "$RUNNER_TEMP/ReleaseBuild" -configuration Release -destination 'generic/platform=macOS' build
 
       - name: Run standard XCTest suite
         run: |
@@ -44,3 +48,73 @@ jobs:
             -resultBundlePath "$RUNNER_TEMP/tests.xcresult" test
           xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/tests.xcresult" \
             | jq -e '{totalTestCount, passedTests, failedTests, skippedTests} | select(.passedTests > 0 and .failedTests == 0)'
+
+      - name: Package and verify disk image
+        id: package
+        run: |
+          ./scripts/package-dmg.sh "$RUNNER_TEMP/ReleaseBuild/Build/Products/Release/BondScanner.app" "$RUNNER_TEMP/dist"
+
+      - name: Check for a major release or bug fix
+        id: intent
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          case "$(git log -1 --format=%s)" in
+            "Release Bond Scanner v$VERSION (major)") kind=major ;;
+            "Release Bond Scanner v$VERSION (bugfix)") kind=bugfix ;;
+            "Release Bond Scanner v"*) echo "Check version and release category" >&2; exit 1 ;;
+            *) exit 0 ;;
+          esac
+          git log -1 --format=%b > "$RUNNER_TEMP/dist/changes.md"
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
+
+      - name: Stage verified DMG for publication
+        if: steps.intent.outputs.kind == 'major' || steps.intent.outputs.kind == 'bugfix'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: BondScanner-macOS
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  release:
+    needs: build
+    # Only an explicit release commit on main can publish the tested build.
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      (needs.build.outputs.kind == 'major' || needs.build.outputs.kind == 'bugfix')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: BondScanner-macOS
+      - name: Publish versioned disk image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          ARCHS: ${{ needs.build.outputs.archs }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+)+$ ]]
+          image="BondScanner-$VERSION.dmg"
+          sha256sum --check "$image.sha256"
+          cat changes.md > notes.md
+          cat >> notes.md <<NOTES
+
+          Bond Scanner runs on **macOS 26 or later**. This build includes $ARCHS.
+
+          Download **$image**, open it, and drag BondScanner into Applications.
+          Vision OCR and manual review work offline. Apple Intelligence is optional.
+
+          **Signing** — This build is ad-hoc signed and has no Developer ID signature or Apple notarization.
+          If macOS blocks launch, review [Apple's guidance](https://support.apple.com/en-us/102445) before opening it.
+
+          To check the download, save both assets together and run \`shasum -a 256 -c $image.sha256\` in that folder.
+          NOTES
+          gh release create "v$VERSION" "$image" "$image.sha256" --target "$GITHUB_SHA" \
+            --title "Bond Scanner $VERSION" --notes-file notes.md

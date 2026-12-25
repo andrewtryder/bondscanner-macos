@@ -87,11 +87,6 @@ func serialsMatchForMerge(_ incomingRaw: String, _ existingRaw: String) -> (exac
     return (false, true)
 }
 
-/// Other required fields that both sides actually read must be identical.
-func otherRequiredFieldsAgree(_ incoming: BondRecord, _ existing: BondRecord) -> Bool {
-    return !recordsHaveConflictingFields(incoming, existing)
-}
-
 /// Identifies whether an incoming record is an OCR-confusable near-match with an existing record.
 /// Used to preserve ambiguous captures as separate records for user review rather than auto-merging.
 func findNearMatchRecord(_ incoming: BondRecord, in records: [BondRecord], excluding id: String? = nil) -> BondRecord? {

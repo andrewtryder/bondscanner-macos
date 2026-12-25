@@ -24,6 +24,15 @@ enum DatabaseError: Error, LocalizedError, Equatable {
     case incompatibleSchema(current: Int32, backup: Int32)
     case restoreFailed(String)
 
+    static func sqlite(_ code: Int32, message: String, opening: Bool = false) -> DatabaseError {
+        switch code {
+        case SQLITE_BUSY, SQLITE_LOCKED: return .databaseLocked(message)
+        case SQLITE_READONLY, SQLITE_PERM, SQLITE_CANTOPEN: return .permissionDenied(message)
+        case SQLITE_CORRUPT, SQLITE_NOTADB: return .databaseCorrupted(message)
+        default: return opening ? .openFailed(message) : .statementFailed(message)
+        }
+    }
+
     var errorDescription: String? {
         switch self {
         case let .openFailed(message): return "SQLite open failed: \(message)"
@@ -62,13 +71,6 @@ final class DatabaseManager {
 
     static func inMemory() throws -> DatabaseManager {
         try DatabaseManager(url: memoryURL(), inMemory: true)
-    }
-
-    @discardableResult
-    static func initializeShared(url: URL = databaseURL) throws -> DatabaseManager {
-        let manager = try DatabaseManager(url: url)
-        registry.withLockUnchecked { $0 = manager }
-        return manager
     }
 
     static var shared: DatabaseManager {
@@ -119,14 +121,7 @@ final class DatabaseManager {
             if let handle = handle {
                 sqlite3_close_v2(handle)
             }
-            if rc == SQLITE_BUSY || rc == SQLITE_LOCKED {
-                throw DatabaseError.databaseLocked(msg)
-            } else if rc == SQLITE_READONLY || rc == SQLITE_PERM || rc == SQLITE_CANTOPEN {
-                throw DatabaseError.permissionDenied(msg)
-            } else if rc == SQLITE_CORRUPT || rc == SQLITE_NOTADB {
-                throw DatabaseError.databaseCorrupted(msg)
-            }
-            throw DatabaseError.openFailed(msg)
+            throw DatabaseError.sqlite(rc, message: msg, opening: true)
         }
         self.db = opened
 
@@ -219,14 +214,7 @@ final class DatabaseManager {
 
     func sqliteError(code: Int32, context: String) -> DatabaseError {
         let msg = db.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "code \(code)"
-        if code == SQLITE_BUSY || code == SQLITE_LOCKED {
-            return .databaseLocked("\(context): \(msg)")
-        } else if code == SQLITE_READONLY || code == SQLITE_PERM || code == SQLITE_CANTOPEN {
-            return .permissionDenied("\(context): \(msg)")
-        } else if code == SQLITE_CORRUPT || code == SQLITE_NOTADB {
-            return .databaseCorrupted("\(context): \(msg)")
-        }
-        return .statementFailed("\(context): \(msg)")
+        return .sqlite(code, message: "\(context): \(msg)")
     }
 
     func execute(_ sql: String) throws {
@@ -239,14 +227,7 @@ final class DatabaseManager {
             if let errMsg = errMsg {
                 sqlite3_free(errMsg)
             }
-            if rc == SQLITE_BUSY || rc == SQLITE_LOCKED {
-                throw DatabaseError.databaseLocked(msg)
-            } else if rc == SQLITE_READONLY || rc == SQLITE_PERM || rc == SQLITE_CANTOPEN {
-                throw DatabaseError.permissionDenied(msg)
-            } else if rc == SQLITE_CORRUPT || rc == SQLITE_NOTADB {
-                throw DatabaseError.databaseCorrupted(msg)
-            }
-            throw DatabaseError.statementFailed(msg)
+            throw DatabaseError.sqlite(rc, message: msg)
         }
     }
 
@@ -284,9 +265,7 @@ final class DatabaseManager {
                     throw DatabaseError.invalidRecordJSON
                 }
                 var record = try decoder.decode(BondRecord.self, from: data)
-                if record.status == "REVIEW" && (record.reviewReasons == nil || record.reviewReasons?.isEmpty == true) {
-                    record.reviewReasons = ["legacy_review: manual verification required"]
-                }
+                record.restoreLegacyReviewReasonIfNeeded()
                 results.append(record)
             } else if step == SQLITE_DONE {
                 break

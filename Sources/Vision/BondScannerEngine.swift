@@ -2,9 +2,6 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Vision
-#if canImport(FoundationModels)
-    import FoundationModels
-#endif
 
 func textOCR(_ image: CGImage, fast: Bool, minimumTextHeight: Float = 0.007, alternateCount: Int = 1, orientation: CGImagePropertyOrientation = .up, region: CGRect? = nil, rectangles: VNDetectRectanglesRequest? = nil) -> [OCRLine] {
     guard !Task.isCancelled else { return [] }
@@ -493,100 +490,6 @@ func scanImage(_ image: CGImage, focusIssueDate: Bool = false, recentIssueDates:
                      huntScore: max(bestScore, finalScore), lineCount: finalLines.count,
                      rectified: bestRectified, bondTextFound: recognized)
 }
-
-#if canImport(FoundationModels)
-    @available(macOS 26.0, *)
-    func enrichWithAppleIntelligence(_ record: BondRecord) async -> BondRecord {
-        guard SystemLanguageModel.default.isAvailable else { return record }
-        let instructions = """
-        Extract fields from imperfect Apple Vision OCR of a United States PAPER savings bond.
-        Return ONLY a single plain JSON object (no markdown or prose) with string keys:
-        series, serial, issue_month, issue_year, denomination, owner,
-        second_name, second_role, address, tax_id, issuing_agent, dating_stamp.
-        Empty string for missing or ambiguous fields. Do NOT invent characters.
-        Series E and EE may have different layouts. A bank DATING STAMP is NOT the bond's ISSUE DATE.
-        Serial is a colored letter+digits+E/EE at the edge, NOT bank routing/account numbers.
-        Keep individual names as printed. Separate the registered owner from the second named
-        person, and classify second_role as OR or POD when indicated. Do not calculate values.
-        """
-        let prompt = "Parse these OCR lines from a single bond. These are the only allowed sources for values:\n" + String(record.rawOCR.prefix(11000))
-        do {
-            let session = LanguageModelSession(instructions: instructions)
-            let response = try await session.respond(to: prompt)
-            let s = response.content
-            guard let open = s.firstIndex(of: "{"), let close = s.lastIndex(of: "}") else { return record }
-            let json = String(s[open ... close])
-            guard let data = json.data(using: .utf8),
-                  let obj = try JSONSerialization.jsonObject(with: data) as? [String: String] else { return record }
-            var next = record
-            let raw = cleanAlnum(record.rawOCR)
-            func grounded(_ key: String) -> String {
-                let proposed = (obj[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let normalized = cleanAlnum(proposed)
-                guard !normalized.isEmpty, raw.contains(normalized) else { return "" }
-                return proposed
-            }
-            if next.owner.isEmpty {
-                next.owner = grounded("owner")
-            }
-            if next.secondName.isEmpty {
-                next.secondName = grounded("second_name")
-            }
-            if next.address.isEmpty {
-                next.address = grounded("address")
-            }
-            if next.taxID.isEmpty {
-                next.taxID = grounded("tax_id")
-            }
-            if next.issuingAgent.isEmpty {
-                next.issuingAgent = grounded("issuing_agent")
-            }
-            if next.datingStamp.isEmpty {
-                next.datingStamp = grounded("dating_stamp")
-            }
-            if next.secondRole.isEmpty {
-                let role = (obj["second_role"] ?? "").uppercased()
-                if role == "POD" || role == "OR" {
-                    next.secondRole = role
-                }
-            }
-            if !fieldConfidenceIsHigh(next, "serial") {
-                let s = cleanAlnum(grounded("serial"))
-                let reading = validatedSerial(s, series: next.series)
-                if reading.isHigh && (next.serial.isEmpty || !fieldConfidenceIsHigh(next, "serial")) {
-                    next.serial = reading.value
-                    setFieldReading("serial", reading, on: &next)
-                }
-            }
-            if next.series.isEmpty {
-                let s = (obj["series"] ?? "").uppercased()
-                if validSeriesValues().contains(s), next.rawOCR.uppercased().contains("SERIES") {
-                    next.series = s
-                    setFieldReading("series", FieldReading(value: s, confidence: "high", source: "text"), on: &next)
-                }
-            }
-            if !fieldConfidenceIsHigh(next, "denomination") && next.denomination.isEmpty {
-                let d = cleanAlnum(grounded("denomination"))
-                if validFaceValues(for: next.series).contains(d) {
-                    next.denomination = d
-                    setFieldReading("denomination", FieldReading(value: d, confidence: "uncertain", source: "ai"), on: &next)
-                }
-            }
-            if !fieldConfidenceIsHigh(next, "issueDate") && (next.issueMonth.isEmpty || next.issueYear.isEmpty) {
-                let mo = (obj["issue_month"] ?? "")
-                let yr = (obj["issue_year"] ?? "")
-                if let month = monthNumber(mo), isPlausibleIssueYear(yr, series: next.series),
-                   raw.contains(cleanAlnum(mo) + yr)
-                {
-                    next.issueMonth = month; next.issueYear = yr
-                    setFieldReading("issueDate", FieldReading(value: "\(month)/\(yr)", confidence: "uncertain", source: "ai"), on: &next)
-                }
-            }
-            applyRequiredStatus(&next)
-            return next
-        } catch { return record }
-    }
-#endif
 
 #if BONDSCANNER_OCR_HARNESS
     func ocrHarnessMain() {

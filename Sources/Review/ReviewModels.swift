@@ -15,11 +15,6 @@ struct BondAIAnalysis: Codable, Sendable, Equatable {
     var failureKind: String?
 
     enum Status: String, Sendable, Codable { case ready, abstained, unavailable, failed, cancelled }
-
-    var isCurrentForRecord: Bool {
-        recordRevision >= 0 && promptVersion == Self.currentPromptVersion && status == .ready ||
-            (promptVersion == Self.currentPromptVersion && status == .abstained)
-    }
 }
 
 struct BondAISuggestion: Codable, Sendable, Equatable, Identifiable {

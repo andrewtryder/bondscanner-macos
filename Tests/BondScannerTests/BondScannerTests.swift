@@ -206,6 +206,57 @@ final class BondScannerTests: XCTestCase {
         XCTAssertTrue(missing.isEmpty)
     }
 
+    func testSQLiteFailureCategories() {
+        let cases: [(Int32, DatabaseError)] = [
+            (SQLITE_BUSY, .databaseLocked("detail")), (SQLITE_LOCKED, .databaseLocked("detail")),
+            (SQLITE_READONLY, .permissionDenied("detail")), (SQLITE_PERM, .permissionDenied("detail")),
+            (SQLITE_CANTOPEN, .permissionDenied("detail")), (SQLITE_CORRUPT, .databaseCorrupted("detail")),
+            (SQLITE_NOTADB, .databaseCorrupted("detail")),
+        ]
+        for (code, expected) in cases {
+            XCTAssertEqual(DatabaseError.sqlite(code, message: "detail"), expected)
+            XCTAssertEqual(DatabaseError.sqlite(code, message: "detail", opening: true), expected)
+        }
+        XCTAssertEqual(DatabaseError.sqlite(SQLITE_ERROR, message: "detail"), .statementFailed("detail"))
+        XCTAssertEqual(DatabaseError.sqlite(SQLITE_ERROR, message: "detail", opening: true), .openFailed("detail"))
+    }
+
+    func testLegacyReviewReasonsThroughImportAndReload() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let json = root.appendingPathComponent("records.json")
+        var missing = emptyBondRecord(id: "missing", capturedAt: "2026-01-01")
+        missing.status = "REVIEW"
+        missing.reviewReasons = nil
+        var empty = missing
+        empty.id = "empty"
+        empty.reviewReasons = []
+        var existing = missing
+        existing.id = "existing"
+        existing.reviewReasons = ["near_match: other"]
+        var ok = missing
+        ok.id = "ok"
+        ok.status = "OK"
+        let records = [missing, empty, existing, ok]
+        try exportJSON(records, to: json)
+        let db = try DatabaseManager.inMemory()
+        let imported = try db.migrateFromJSONIfNeeded(jsonURL: json, csvSourceURL: nil, backupRootURL: nil)
+        // Exercise SQLite decoding independently of the migration's normalization.
+        try db.upsertRecords(records)
+        let reloaded = try db.loadAllRecords()
+        for batch in [imported, reloaded] {
+            XCTAssertEqual(batch.count, 4)
+            for record in batch {
+                switch record.id {
+                case "missing", "empty": XCTAssertEqual(record.reviewReasons, ["legacy_review: manual verification required"])
+                case "existing": XCTAssertEqual(record.reviewReasons, existing.reviewReasons)
+                case "ok": XCTAssertNil(record.reviewReasons)
+                default: XCTFail("Unexpected record")
+                }
+            }
+        }
+    }
+
     func testSQLiteMigrationAndPendingResumability() throws {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("bondscanner-test-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }

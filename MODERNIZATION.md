@@ -30,3 +30,11 @@ xcodebuild -project BondScanner.xcodeproj -scheme BondScanner -configuration Rel
 Run Thread Sanitizer separately on the hosted tests. Exercise rapid camera switching, disconnects mid-bracket, processing followed by Undo, quit during migration, repeated imports, rapid review navigation and zoom. Check VoiceOver labels and restored window positions. Use Instruments to compare peak memory and frame latency with the same hardware, images and scan settings.
 
 Use the existing BondScannerRealOCRRegression scheme only with the private local manifest. Compare field-level results, orientation, serial re-arm and multi-exposure provenance against the previous revision. Keep photos, manifests, logs and reports local. The default test scheme does not opt into private evaluation or model inference.
+
+## Publishing a disk image
+
+GitHub Actions builds the Release app, runs the standard tests, and verifies the mounted disk image. Routine merges, pull requests, and manual builds discard the image without uploading it.
+
+To publish a new version, update `CFBundleShortVersionString` in `Info.plist`, bump `CFBundleVersion`, and review the PR checks. Only publish major releases and bug fixes. Use the exact merge commit title `Release Bond Scanner vX.Y (major)` or `Release Bond Scanner vX.Y (bugfix)` on `main`, substituting the app version. Write public release notes in the commit body. The release job checks the version, verifies the checksum and creates a GitHub Release for that commit. Use a fresh version for each release.
+
+The app uses ad-hoc signing. Verify the downloaded DMG on a separate Mac before recommending it to other users. A successful CI signature check establishes bundle integrity only. Developer ID distribution and notarization require separate credentials.

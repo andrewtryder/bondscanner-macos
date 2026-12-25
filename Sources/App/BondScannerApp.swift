@@ -89,10 +89,6 @@ final class BondScannerApp: NSObject, NSApplicationDelegate {
         fastScanEnabled ? 0.45 : 1.20
     }
 
-    var rejectCooldownInterval: TimeInterval {
-        fastScanEnabled ? 1.20 : 3.00
-    }
-
     /// Normalized serial of the most recently captured bond. Never logged.
     var lastCapturedSerial = ""
     /// True after a photograph is saved and before OCR has reported its serial.
@@ -132,7 +128,6 @@ final class BondScannerApp: NSObject, NSApplicationDelegate {
         var totalCaptureTimeMs: Double = 0
         var totalProcessingTimeMs: Double = 0
         var highWaterQueueDepth: Int = 0
-        var sessionStartTime: TimeInterval = Date().timeIntervalSince1970
 
         var averageCaptureLatencyMs: Double {
             totalCaptures > 0 ? totalCaptureTimeMs / Double(totalCaptures) : 0
@@ -140,11 +135,6 @@ final class BondScannerApp: NSObject, NSApplicationDelegate {
 
         var averageOCRLatencyMs: Double {
             totalOCRCompleted > 0 ? totalProcessingTimeMs / Double(totalOCRCompleted) : 0
-        }
-
-        var throughputBondsPerMinute: Double {
-            let minutes = max(0.05, (Date().timeIntervalSince1970 - sessionStartTime) / 60.0)
-            return Double(totalOCRCompleted) / minutes
         }
     }
 

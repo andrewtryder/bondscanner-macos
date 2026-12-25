@@ -21,14 +21,11 @@ extension DatabaseManager {
             if let handle = handle {
                 sqlite3_close_v2(handle)
             }
-            if rc == SQLITE_CORRUPT || rc == SQLITE_NOTADB {
+            let failure = DatabaseError.sqlite(rc, message: msg, opening: true)
+            if case .databaseCorrupted = failure {
                 throw DatabaseError.databaseCorrupted("Database file header or structure corrupted: \(msg)")
-            } else if rc == SQLITE_BUSY || rc == SQLITE_LOCKED {
-                throw DatabaseError.databaseLocked(msg)
-            } else if rc == SQLITE_PERM || rc == SQLITE_READONLY || rc == SQLITE_CANTOPEN {
-                throw DatabaseError.permissionDenied(msg)
             }
-            throw DatabaseError.openFailed(msg)
+            throw failure
         }
         defer { sqlite3_close_v2(testDb) }
 
@@ -150,9 +147,7 @@ extension DatabaseManager {
                 }
                 let migrated = decoded.map { r -> BondRecord in
                     var rec = r
-                    if rec.status == "REVIEW", rec.reviewReasons == nil || rec.reviewReasons?.isEmpty == true {
-                        rec.reviewReasons = ["legacy_review: manual verification required"]
-                    }
+                    rec.restoreLegacyReviewReasonIfNeeded()
                     if !rec.notes.isEmpty {
                         let pattern = "Duplicate scan photo preserved at (photos/[^;\\n]+)"
                         if let re = try? NSRegularExpression(pattern: pattern) {

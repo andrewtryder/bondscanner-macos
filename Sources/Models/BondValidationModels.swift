@@ -270,7 +270,7 @@ public struct UserConfirmationState: Codable, Equatable {
 
 /// 6. Treasury Verification Status (Requirement 2 & 10)
 /// Live Treasury verification is not locally available offline.
-public struct TreasuryVerificationStatus: Codable, Equatable {
+public struct TreasuryVerificationStatus: Codable, Equatable, Sendable {
     public let isLocallyAvailable: Bool
     public let statusDescription: String
 

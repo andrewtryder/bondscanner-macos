@@ -368,7 +368,3 @@ func extractDenominationReading(_ lines: [OCRLine], series: String, treatAsCorne
     }
     return FieldReading()
 }
-
-func extractDenomination(_ lines: [OCRLine], series: String, treatAsCorner: Bool = false) -> String {
-    return extractDenominationReading(lines, series: series, treatAsCorner: treatAsCorner).value
-}
