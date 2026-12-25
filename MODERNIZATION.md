@@ -33,8 +33,8 @@ Use the existing BondScannerRealOCRRegression scheme only with the private local
 
 ## Publishing a disk image
 
-GitHub Actions builds the Release app, runs the standard tests, and verifies the mounted disk image. Each successful build retains the DMG and SHA-256 checksum as an Actions artifact for 14 days.
+GitHub Actions builds the Release app, runs the standard tests, and verifies the mounted disk image. Routine merges, pull requests, and manual builds discard the image without uploading it.
 
-To publish a new version, update `CFBundleShortVersionString` in `Info.plist`, bump `CFBundleVersion`, and review the PR checks. Use the exact merge commit title `Release Bond Scanner vX.Y` on `main`, substituting the app version. The release job checks the version, verifies the checksum and creates a GitHub Release for that commit. Use a fresh version for each release. Ordinary merges and manual builds only produce artifacts.
+To publish a new version, update `CFBundleShortVersionString` in `Info.plist`, bump `CFBundleVersion`, and review the PR checks. Only publish major releases and bug fixes. Use the exact merge commit title `Release Bond Scanner vX.Y (major)` or `Release Bond Scanner vX.Y (bugfix)` on `main`, substituting the app version. Write public release notes in the commit body. The release job checks the version, verifies the checksum and creates a GitHub Release for that commit. Use a fresh version for each release.
 
 The app uses ad-hoc signing. Verify the downloaded DMG on a separate Mac before recommending it to other users. A successful CI signature check establishes bundle integrity only. Developer ID distribution and notarization require separate credentials.
