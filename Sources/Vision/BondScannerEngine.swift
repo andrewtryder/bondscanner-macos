@@ -320,16 +320,25 @@ func scanImage(_ image: CGImage, focusIssueDate: Bool = false, recentIssueDates:
         }
     }
 
-    for (index, rectangle) in rectangleCandidates(image).prefix(3).enumerated() {
-        guard !Task.isCancelled else { break }
-        autoreleasepool {
-            if let corrected = rectify(image, using: rectangle) {
-                scoreCandidate(corrected, rectified: true, label: "rect\(index + 1)")
+    // Keep only the rectangle observations. Recreate crops on demand when
+    // a low-confidence denomination needs another pass.
+    let regions = rectangleCandidates(image).prefix(3)
+    func visitCrops(_ visit: (CGImage, Bool, String) -> Bool) {
+        for (index, rectangle) in regions.enumerated() {
+            guard !Task.isCancelled else { return }
+            let done = autoreleasepool {
+                guard let crop = rectify(image, using: rectangle) else { return false }
+                return visit(crop, true, "rect\(index + 1)")
             }
+            if done { return }
+        }
+        if !Task.isCancelled, let crop = fallbackBondCrop(image) {
+            _ = visit(crop, false, "center")
         }
     }
-    if let crop = fallbackBondCrop(image) {
-        scoreCandidate(crop, rectified: false, label: "center")
+    visitCrops { crop, rectified, label in
+        scoreCandidate(crop, rectified: rectified, label: label)
+        return false
     }
     scoreCandidate(image, rectified: false, label: "full")
 
@@ -393,19 +402,22 @@ func scanImage(_ image: CGImage, focusIssueDate: Bool = false, recentIssueDates:
             considerDenom(extractDenominationReading(cornerLines, series: result.series, treatAsCorner: true), label: "/denom-corner")
         }
         if !fieldConfidenceIsHigh(result, "denomination") {
-            candidateLoop: for candidate in candidates where candidate.rectified || candidate.label == "center" {
+            visitCrops { crop, _, label in
                 for orientation in [1, 3, 6, 8] {
-                    guard let rotated = rotateCG(candidate.image, exif: orientation) else { continue }
-                    var extra = textOCR(rotated, fast: false)
-                    extra += denominationVariantLines(rotated)
-                    let reading = extractDenominationReading(extra, series: result.series)
+                    guard !Task.isCancelled else { return true }
+                    let reading: FieldReading? = autoreleasepool {
+                        guard let rotated = rotateCG(crop, exif: orientation) else { return nil }
+                        var extra = textOCR(rotated, fast: false)
+                        extra += denominationVariantLines(rotated)
+                        return extractDenominationReading(extra, series: result.series)
+                    }
+                    guard let reading else { continue }
                     if reading.isHigh || (result.denomination.isEmpty && !reading.value.isEmpty) {
-                        considerDenom(reading, label: "/denom-\(candidate.label)")
-                        if reading.isHigh {
-                            break candidateLoop
-                        }
+                        considerDenom(reading, label: "/denom-\(label)")
+                        if reading.isHigh { return true }
                     }
                 }
+                return false
             }
         }
     }
