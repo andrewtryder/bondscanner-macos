@@ -58,15 +58,10 @@ extension BondScannerApp {
         Task { @MainActor [weak self] in self?.refreshDevices() }
     }
 
-    @concurrent
-    nonisolated private static func discover() async -> [WebcamDescriptor] {
-        videoCaptureDevices().map { WebcamResolver.makeDescriptor(from: $0) }
-    }
-
     private func refreshDevices() {
         discoveryTask?.cancel()
         discoveryTask = Task { [weak self] in
-            let descriptors = await Self.discover()
+            let descriptors = await discoverWebcams()
             guard let self, !Task.isCancelled else { return }
             connectedDeviceDescriptors = descriptors
             if let active = captureDevice, !descriptors.contains(where: { $0.id == active.uniqueID && $0.isConnected }) {
@@ -91,6 +86,7 @@ extension BondScannerApp {
     private func clearCamera() {
         captureDevice = nil
         latestImage = nil
+        latestQuality = nil
         huntTask?.cancel()
         activeHuntToken = nil
         pendingReconnectionDeviceID = nil
@@ -125,6 +121,7 @@ extension BondScannerApp {
         cancelInFlightCaptures(reason: "switching to \(descriptor.localizedName)")
 
         latestImage = nil
+        latestQuality = nil
         huntTask?.cancel()
         activeHuntToken = nil
         cameraController.start(descriptor, generation: generation)
@@ -158,20 +155,29 @@ extension BondScannerApp {
             status("Camera error: \(message)")
             refreshCameraMenu()
             refreshSettingsCamera()
-        case let .frame(generation, image, rect, contrast):
+        case let .focus(generation, message, locked):
+            guard generation == cameraSessionGeneration else { return }
+            if locked {
+                focusInfo = message
+                focusLabel?.stringValue = message
+            } else {
+                status(message)
+            }
+        case let .frame(generation, image, rect, contrast, quality):
             guard generation == cameraSessionGeneration, !isCameraSwitching else { return }
             latestImage = image
+            latestQuality = rect == nil ? quality : nil
             if let contrast {
                 preview?.reflectAutoContrast(contrast: contrast.contrast, brightness: contrast.brightness)
             }
             if automatic {
-                handleRectangle(rect, frame: image)
+                handleRectangle(rect, frame: image, quality: quality)
             } else {
                 preview?.sourceSize = CGSize(width: image.width, height: image.height)
                 preview?.showDetected(rect)
             }
-        case let .photo(id, size, data, image, error):
-            handlePhotoCaptureCallback(uniqueID: id, dimensions: size, jpegData: data, cgImage: image, error: error)
+        case let .photo(id, size, data, image, error, quality):
+            handlePhotoCaptureCallback(uniqueID: id, dimensions: size, jpegData: data, cgImage: image, error: error, quality: quality)
         }
     }
 
@@ -181,7 +187,8 @@ extension BondScannerApp {
         dimensions: CMVideoDimensions,
         jpegData jpeg: Data?,
         cgImage cg: CGImage?,
-        error failure: Error?
+        error failure: Error?,
+        quality measured: ImageQualityReport? = nil
     ) {
         guard let requestInfo = photoRequests.removeValue(forKey: uniqueID) else {
             ScanLog.shared.write("ignoring untracked or stale photo callback id=\(uniqueID)")
@@ -211,7 +218,7 @@ extension BondScannerApp {
                 completion(.failure(NSError(domain: "Camera", code: 4, userInfo: [NSLocalizedDescriptionKey: "Photograph could not be decoded"])))
                 return
             }
-            let quality = evaluateImageQuality(image)
+            let quality = measured ?? evaluateImageQuality(image)
             let exp = CapturedExposure(
                 biasEV: biasEV,
                 image: image,
@@ -261,7 +268,7 @@ extension BondScannerApp {
             }
             return
         }
-        finishCapture(image: image, jpegBytes: jpeg, automatic: automatic, requestedAt: requestedAt)
+        finishCapture(image: image, jpegBytes: jpeg, automatic: automatic, requestedAt: requestedAt, quality: measured)
         checkPendingCameraSwitchAfterCapture()
     }
 

@@ -85,7 +85,7 @@ If you prefer building within Xcode:
 ### 1. Setting Up Your Camera
 - Place your paper bond flat under good, even lighting (a document camera stand or desk mount works best).
 - Toggle **Auto-Contrast** on for automatic histogram stretching, or fine-tune **Brightness** and **Contrast** using the HUD sliders on the video preview.
-- Toggle between **Fast** and **High Quality** camera resolutions in the toolbar depending on your camera's frame rate.
+- Use **Fast** to shorten stabilization and re-arm intervals. Under thermal pressure or Low Power Mode, the app reduces frame processing and requests a lower frame rate. It prefers up to 1080p when connecting a camera under those conditions.
 
 ### 2. Scanning Bonds
 - **Automatic Mode**: Align the paper bond within the viewfinder brackets. Once the bond edges stabilize for a couple of frames, the app automatically triggers a high-resolution photo and runs OCR.
@@ -153,6 +153,8 @@ Sources/
 └── Vision/      # Edge detection, orientation normalization, series & date parsers
 ```
 
+See [Modernization and validation](MODERNIZATION.md) for isolation boundaries, the review order, and hardware checks.
+
 ### Running Tests & Verification
 
 Bond Scanner includes a comprehensive suite of unit and integration tests (200+ tests) verifying serial number patterns, denomination heuristics, cancellation stamp parsing, and review workflows:
@@ -162,6 +164,7 @@ Bond Scanner includes a comprehensive suite of unit and integration tests (200+ 
 ./scripts/local-ci.sh
 
 # Or run directly via xcodebuild
+xcodegen generate
 xcodebuild test -project BondScanner.xcodeproj -scheme BondScanner
 ```
 

@@ -144,7 +144,7 @@ func computeAutoContrastParameters(_ image: CGImage, region: CGRect? = nil) -> (
     return (contrast, brightness)
 }
 
-struct ImageQualityReport {
+struct ImageQualityReport: Sendable {
     static let standardSharpnessThreshold: Float = 0.015
     static let fastScanSharpnessThreshold: Float = 0.012
 

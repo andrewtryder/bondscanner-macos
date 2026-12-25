@@ -374,11 +374,11 @@ extension BondScannerApp {
         applyRequiredStatus(&record)
     }
 
-    func finishCapture(image: CGImage, jpegBytes: Data?, automatic: Bool, requestedAt: TimeInterval) {
-        commitOriginalAndEnqueue(image: image, jpegBytes: jpegBytes, automatic: automatic, requestedAt: requestedAt)
+    func finishCapture(image: CGImage, jpegBytes: Data?, automatic: Bool, requestedAt: TimeInterval, quality: ImageQualityReport? = nil) {
+        commitOriginalAndEnqueue(image: image, jpegBytes: jpegBytes, automatic: automatic, requestedAt: requestedAt, quality: quality)
     }
 
-    func commitOriginalAndEnqueue(image: CGImage, jpegBytes: Data?, automatic: Bool = false, requestedAt: TimeInterval = Date().timeIntervalSince1970) {
+    func commitOriginalAndEnqueue(image: CGImage, jpegBytes: Data?, automatic: Bool = false, requestedAt: TimeInterval = Date().timeIntervalSince1970, quality measured: ImageQualityReport? = nil) {
         let id = UUID().uuidString
         let capturedAt = ISO8601DateFormatter().string(from: Date())
         let filename = "\(capturedAt.replacingOccurrences(of: ":", with: "-"))_\(id.prefix(8)).jpg"
@@ -391,7 +391,7 @@ extension BondScannerApp {
         saveQueue.async { [weak self] in
             guard let self = self else { return }
 
-            let quality = evaluateImageQuality(image)
+            let quality = measured ?? evaluateImageQuality(image)
             var qualityNotes: [String] = []
             if quality.isBlurry {
                 qualityNotes.append("blurry (sharpness: \(String(format: "%.3f", quality.sharpnessScore)))")

@@ -235,3 +235,8 @@ struct CapturePolicy: Equatable, Sendable {
         return selectBestCaptureFormat(from: formats)
     }
 }
+
+@concurrent
+func discoverWebcams() async -> [WebcamDescriptor] {
+    videoCaptureDevices().map { WebcamResolver.makeDescriptor(from: $0) }
+}

@@ -10,7 +10,7 @@ excluded:
 disabled_rules:
   # Disabled to fit existing codebase structure
   - type_body_length         # Large app & view classes
-  - file_length              # Files like BondScannerApp.swift exceed 1000 lines
+  - file_length              # Some historical XCTest suites exceed 1000 lines
   - function_body_length     # Complex drawing and parsing routines
   - cyclomatic_complexity    # Bond validation matrices have large switch statements
   - large_tuple              # Geometry/OCR tuples with 3-4 elements
@@ -23,5 +23,4 @@ disabled_rules:
 opt_in_rules:
   - force_unwrapping
   - implicitly_unwrapped_optional
-  - empty_count
   - first_where

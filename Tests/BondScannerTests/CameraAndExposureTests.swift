@@ -1703,9 +1703,9 @@ final class CameraAndExposureTests: XCTestCase {
         app.isCameraSwitching = false
         app.automatic = false
         let frame = makeOCRResult(record: emptyBondRecord(id: "synthetic", capturedAt: "")).image
-        app.handleCameraEvent(.frame(1, frame, nil, nil))
+        app.handleCameraEvent(.frame(1, frame, nil, nil, nil))
         XCTAssertNil(app.latestImage)
-        app.handleCameraEvent(.frame(2, frame, nil, nil))
+        app.handleCameraEvent(.frame(2, frame, nil, nil, nil))
         XCTAssertNotNil(app.latestImage)
     }
 

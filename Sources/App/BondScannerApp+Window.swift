@@ -116,8 +116,8 @@ extension BondScannerApp {
 
     func makeWindow() {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1360, height: 880),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                          backing: .buffered, defer: false)
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                              backing: .buffered, defer: false)
         self.window = window
         window.title = "Bond Scanner"
         window.minSize = NSSize(width: 1050, height: 660)

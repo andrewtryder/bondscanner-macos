@@ -1,18 +1,8 @@
 import AppKit
-import AudioToolbox
 import AVFoundation
-import CoreImage
-import CoreMedia
-import CoreVideo
+import CoreGraphics
 import Darwin
 import Foundation
-import ImageIO
-import QuartzCore
-import UniformTypeIdentifiers
-import Vision
-#if canImport(FoundationModels)
-    import FoundationModels
-#endif
 
 enum CollectionStartupCancelled: Error {
     case cancelled
@@ -77,6 +67,7 @@ final class BondScannerApp: NSObject, NSApplicationDelegate {
     var discoveryTask: Task<Void, Never>?
     var photoCaptureSupported = false
     var latestImage: CGImage?
+    var latestQuality: ImageQualityReport?
     var records: [BondRecord] = []
     var isProcessing = false
     var automatic = true
@@ -278,44 +269,14 @@ final class BondScannerApp: NSObject, NSApplicationDelegate {
     }
 
     @objc func refocusCamera() {
-        guard let camera = captureDevice else { status("No webcam available to refocus."); return }
-        let supportsSingle = camera.isFocusModeSupported(.autoFocus)
-        let supportsContinuous = camera.isFocusModeSupported(.continuousAutoFocus)
-        guard supportsSingle || supportsContinuous else {
-            ScanLog.shared.write("refocus requested but webcam exposes no software-controlled focus")
-            status("Webcam provides no macOS focus control. Adjust distance or use vendor controls.")
-            return
-        }
-        do {
-            try camera.lockForConfiguration()
-            if camera.isFocusPointOfInterestSupported {
-                camera.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5)
-            }
-            if supportsSingle {
-                if camera.isFocusModeSupported(.locked) {
-                    camera.focusMode = .locked
-                }
-                camera.focusMode = .autoFocus
-            } else {
-                camera.focusMode = .continuousAutoFocus
-            }
-            camera.unlockForConfiguration()
-            ScanLog.shared.write("manual refocus request sent to webcam")
-            status("Requested camera refocus at center. Hold the bond still.")
-        } catch {
-            ScanLog.shared.write("refocus camera configuration failed")
-            status("Could not request focus from the webcam.")
-        }
+        guard captureDevice != nil else { status("No webcam available to refocus."); return }
+        cameraController.focus(generation: cameraSessionGeneration)
     }
 
     func setAutoContrast(enabled: Bool) {
         EnhancementController.shared.update { $0.autoContrastEnabled = enabled }
         ScanLog.shared.write("auto contrast toggled to \(enabled)")
         if enabled {
-            if let frame = latestImage {
-                let autoParams = computeAutoContrastParameters(frame, region: priorRect)
-                preview?.reflectAutoContrast(contrast: autoParams.contrast, brightness: autoParams.brightness)
-            }
             status("Auto-Contrast enabled.")
         } else {
             status("Manual brightness/contrast override active.")
@@ -332,24 +293,7 @@ final class BondScannerApp: NSObject, NSApplicationDelegate {
 
     func applyManualFocusPosition(_ position: Float) {
         EnhancementController.shared.update { $0.manualSharpness = position }
-        if let camera = captureDevice {
-            var lockedHardware = false
-            bondScanTry("lock camera focus") {
-                if camera.isFocusModeSupported(.locked) {
-                    do {
-                        try camera.lockForConfiguration()
-                        camera.focusMode = .locked
-                        camera.unlockForConfiguration()
-                        lockedHardware = true
-                    } catch {
-                        lockedHardware = false
-                    }
-                }
-            }
-            if lockedHardware {
-                focusInfo = "Focus: locked for fixed stand (edge assist \(String(format: "%.2f", position)))"
-                focusLabel?.stringValue = focusInfo
-            }
-        }
+        guard captureDevice != nil else { return }
+        cameraController.focus(generation: cameraSessionGeneration, lockAt: position)
     }
 }

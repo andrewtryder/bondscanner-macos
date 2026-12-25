@@ -11,8 +11,9 @@ final class CameraSessionController: NSObject, AVCaptureVideoDataOutputSampleBuf
     enum Event {
         case ready(UInt64, AVCaptureDevice, CameraHardwareExposureCapabilities, Bool, String)
         case failed(UInt64, String)
-        case frame(UInt64, CGImage, CGRect?, (contrast: Float, brightness: Float)?)
-        case photo(Int64, CMVideoDimensions, Data?, CGImage?, Error?)
+        case focus(UInt64, String, locked: Bool)
+        case frame(UInt64, CGImage, CGRect?, (contrast: Float, brightness: Float)?, ImageQualityReport?)
+        case photo(Int64, CMVideoDimensions, Data?, CGImage?, Error?, ImageQualityReport?)
     }
 
     let session = AVCaptureSession()
@@ -78,6 +79,42 @@ final class CameraSessionController: NSObject, AVCaptureVideoDataOutputSampleBuf
         }
         camera.activeVideoMinFrameDuration = frame.duration
         camera.activeVideoMaxFrameDuration = frame.duration
+    }
+
+    func focus(generation: UInt64, lockAt position: Float? = nil) {
+        cameraQueue.async {
+            guard self.activeGeneration == generation, let camera = self.captureDevice else { return }
+            let single = camera.isFocusModeSupported(.autoFocus)
+            let supported = position == nil ? single || camera.isFocusModeSupported(.continuousAutoFocus) : camera.isFocusModeSupported(.locked)
+            guard supported else {
+                if position == nil {
+                    self.emit(.focus(generation, "Webcam provides no macOS focus control. Adjust distance or use vendor controls.", locked: false))
+                }
+                return
+            }
+            do {
+                try camera.lockForConfiguration()
+                defer { camera.unlockForConfiguration() }
+                let applied = bondScanTry("adjust camera focus") {
+                    if position != nil {
+                        camera.focusMode = .locked
+                    } else {
+                        if camera.isFocusPointOfInterestSupported {
+                            camera.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5)
+                        }
+                        if single, camera.isFocusModeSupported(.locked) { camera.focusMode = .locked }
+                        camera.focusMode = single ? .autoFocus : .continuousAutoFocus
+                    }
+                }
+                if applied, let position {
+                    self.emit(.focus(generation, "Focus: locked for fixed stand (edge assist \(String(format: "%.2f", position)))", locked: true))
+                } else {
+                    self.emit(.focus(generation, applied ? "Requested camera refocus at center. Hold the bond still." : "Could not adjust focus.", locked: false))
+                }
+            } catch {
+                self.emit(.focus(generation, "Could not adjust focus.", locked: false))
+            }
+        }
     }
 
     func start(_ descriptor: WebcamDescriptor, generation: UInt64) {
@@ -219,7 +256,7 @@ final class CameraSessionController: NSObject, AVCaptureVideoDataOutputSampleBuf
     func capture(_ settings: AVCapturePhotoSettings, generation: UInt64) {
         cameraQueue.async {
             guard self.activeGeneration == generation, self.session.isRunning, self.photoCaptureSupported else {
-                self.emit(.photo(settings.uniqueID, CMVideoDimensions(width: 0, height: 0), nil, nil, ExposureBracketError.captureCancelled))
+                self.emit(.photo(settings.uniqueID, CMVideoDimensions(width: 0, height: 0), nil, nil, ExposureBracketError.captureCancelled, nil))
                 return
             }
             let max = self.photoOutput.maxPhotoDimensions
@@ -231,7 +268,7 @@ final class CameraSessionController: NSObject, AVCaptureVideoDataOutputSampleBuf
                 self.photoOutput.capturePhoto(with: settings, delegate: self)
             }
             if !accepted {
-                self.emit(.photo(settings.uniqueID, max, nil, nil, ExposureBracketError.captureCancelled))
+                self.emit(.photo(settings.uniqueID, max, nil, nil, ExposureBracketError.captureCancelled, nil))
             }
         }
     }
@@ -244,7 +281,16 @@ final class CameraSessionController: NSObject, AVCaptureVideoDataOutputSampleBuf
         autoreleasepool {
             let jpeg = error == nil ? photo.fileDataRepresentation() : nil
             let image = error == nil ? photo.cgImageRepresentation() ?? jpeg.flatMap(cgImageFromData) : nil
-            emit(.photo(photo.resolvedSettings.uniqueID, photo.resolvedSettings.photoDimensions, jpeg, image, error))
+            let quality = image.map { evaluateImageQuality($0) }
+            emit(.photo(photo.resolvedSettings.uniqueID, photo.resolvedSettings.photoDimensions, jpeg, image, error, quality))
+        }
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor settings: AVCaptureResolvedPhotoSettings, error: Error?) {
+        // Some devices fail before delivering didFinishProcessingPhoto.
+        // The main-actor request table consumes each unique ID at most once.
+        if let error {
+            emit(.photo(settings.uniqueID, settings.photoDimensions, nil, nil, error, nil))
         }
     }
 
@@ -282,10 +328,11 @@ final class CameraSessionController: NSObject, AVCaptureVideoDataOutputSampleBuf
         let autoContrastParams: (contrast: Float, brightness: Float)? = EnhancementController.shared.settings.autoContrastEnabled
             ? computeAutoContrastParameters(cg, region: rect)
             : nil
+        let quality = evaluateImageQuality(cg, region: rect)
         framePending = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.deliver(.frame(generation, cg, rect, autoContrastParams))
+            self.deliver(.frame(generation, cg, rect, autoContrastParams, quality))
             self.cameraQueue.async { self.framePending = false }
         }
     }

@@ -61,10 +61,10 @@ extension BondScannerApp {
             do {
                 let reading = try await ocrService.recognize(job)
                 try Task.checkCancellation()
-                guard let self, let row = records.first(where: { $0.id == job.id }) else { return }
+                guard let self else { return }
                 diagnostics.totalOCRCompleted += 1
                 diagnostics.totalProcessingTimeMs += (ProcessInfo.processInfo.systemUptime - started) * 1000
-                applyReading(reading, to: row, baselinePhoto: row.sourcePhoto, automatic: job.automatic, bracketed: !job.bracketedExposures.isEmpty)
+                applyReading(reading, to: job.id, automatic: job.automatic, bracketed: !job.bracketedExposures.isEmpty)
             } catch is CancellationError {
                 // Deleted rows stay deleted. PROCESSING rows resume at next launch.
             } catch {
@@ -235,16 +235,16 @@ extension BondScannerApp {
         }
     }
 
-    private func applyReading(_ result: PhotoReading, to row: BondRecord, baselinePhoto: String, automatic: Bool, bracketed: Bool) {
-        let id = row.id
+    func applyReading(_ result: PhotoReading, to id: String, baselinePhoto: String? = nil, automatic: Bool, bracketed: Bool) {
         guard let index = records.firstIndex(where: { $0.id == id }) else {
             ScanLog.shared.write("ocr result ignored; record no longer present")
             return
         }
+        let row = records[index]
         var incoming = result.record
         if bracketed {
             incoming = MultiExposureOCREvaluator.evaluateReadings(
-                baselineResult: result.record, baselinePhotoRel: baselinePhoto,
+                baselineResult: result.record, baselinePhotoRel: baselinePhoto ?? row.sourcePhoto,
                 bracketedResults: result.alternates, baseRecord: row
             ).reconciledRecord
         }
@@ -417,25 +417,5 @@ extension BondScannerApp {
         let isNew = (incoming.userConfirmedFields ?? []).isEmpty
         presentRecord(incoming, flash: flash, message: message, automatic: automatic, contributed: true, isNew: isNew)
         checkPendingCameraSwitchAfterCapture()
-    }
-
-    func applyMultiExposureOCR(
-        baselineResult: OCRResult,
-        baselinePhotoRel: String,
-        bracketedResults: [(biasEV: Float, result: OCRResult, photoRel: String)],
-        to id: String,
-        automatic: Bool = false
-    ) {
-        guard let index = records.firstIndex(where: { $0.id == id }) else {
-            ScanLog.shared.write("multi-exposure ocr result ignored; record no longer present")
-            return
-        }
-        let reading = PhotoReading(
-            record: baselineResult.record,
-            rectified: baselineResult.rectified,
-            processedJPEG: jpegData(baselineResult.image),
-            alternates: bracketedResults.map { ExposureReading(biasEV: $0.biasEV, record: $0.result.record, photoRel: $0.photoRel) }
-        )
-        applyReading(reading, to: records[index], baselinePhoto: baselinePhotoRel, automatic: automatic, bracketed: true)
     }
 }

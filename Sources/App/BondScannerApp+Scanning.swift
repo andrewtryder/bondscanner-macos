@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 import Vision
 
 extension BondScannerApp {
-    func handleRectangle(_ rect: CGRect?, frame: CGImage) {
+    func handleRectangle(_ rect: CGRect?, frame: CGImage, quality: ImageQualityReport? = nil) {
         preview?.sourceSize = CGSize(width: CGFloat(frame.width), height: CGFloat(frame.height))
         preview?.showDetected(rect)
         let now = Date().timeIntervalSince1970
@@ -59,7 +59,7 @@ extension BondScannerApp {
         }
         guard automatic, !isProcessing, now >= nextAutoAllowedAt else { return }
         if let rect = rect {
-            let gate = evaluateAutomaticCaptureStabilization(frame: frame, rect: rect, now: now)
+            let gate = evaluateAutomaticCaptureStabilization(frame: frame, rect: rect, now: now, quality: quality)
             if gate.ready {
                 stableFrames = 0
                 stabilizationStartTime = 0
@@ -85,11 +85,12 @@ extension BondScannerApp {
     func evaluateAutomaticCaptureStabilization(
         frame: CGImage,
         rect: CGRect?,
-        now: TimeInterval = Date().timeIntervalSince1970
+        now: TimeInterval = Date().timeIntervalSince1970,
+        quality measured: ImageQualityReport? = nil
     ) -> (ready: Bool, quality: ImageQualityReport, timeoutReached: Bool) {
         let maxShift: CGFloat = fastScanEnabled ? 0.025 : 0.05
         let maxScale: CGFloat = fastScanEnabled ? 0.04 : 0.075
-        let quality = evaluateImageQuality(frame, region: rect)
+        let quality = measured ?? evaluateImageQuality(frame, region: rect)
         let minSharpness: Float = fastScanEnabled
             ? ImageQualityReport.fastScanSharpnessThreshold
             : ImageQualityReport.standardSharpnessThreshold
@@ -221,7 +222,7 @@ extension BondScannerApp {
             huntHits += 1
             if huntHits >= requiredHuntHits {
                 let captureFrame = latestImage ?? frame
-                let gate = evaluateAutomaticCaptureStabilization(frame: captureFrame, rect: nil, now: now)
+                let gate = evaluateAutomaticCaptureStabilization(frame: captureFrame, rect: nil, now: now, quality: latestQuality)
                 if gate.ready {
                     stableFrames = 0
                     stabilizationStartTime = 0
@@ -313,8 +314,8 @@ extension BondScannerApp {
         picker.allowedContentTypes = [.jpeg, .png, .heic, .tiff]
         picker.allowsMultipleSelection = true
         picker.canChooseDirectories = false
-        picker.begin { [weak self] response in
-            guard response == .OK else { return }
+        Task { [weak self] in
+            guard await picker.begin() == .OK else { return }
             self?.importFiles(picker.urls)
         }
     }
@@ -322,25 +323,24 @@ extension BondScannerApp {
     func importFiles(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
         status("Importing \(urls.count) photos…")
-        // Save each original immediately, then let the shared OCR queue process them.
-        func next(_ index: Int) {
-            guard index < urls.count else {
-                self.status("Import finished. Photographs are saved; OCR continues in the background.")
-                return
-            }
-            let url = urls[index]
-            self.saveQueue.async { [weak self] in
-                guard let self = self else { return }
-                guard let image = cgImageFromFile(url) else {
-                    DispatchQueue.main.async { next(index + 1) }
-                    return
+        // Decodes share the serial save queue. The next image cannot decode
+        // until the preceding full-size image has been encoded and written.
+        Task { [weak self, saveQueue] in
+            var skipped = 0
+            for url in urls {
+                guard let self, !Task.isCancelled else { return }
+                let image: CGImage? = await withCheckedContinuation { continuation in
+                    saveQueue.async {
+                        continuation.resume(returning: cgImageFromFile(url))
+                    }
                 }
-                DispatchQueue.main.async {
-                    self.commitOriginalAndEnqueue(image: image, jpegBytes: nil)
-                    next(index + 1)
+                guard let image else {
+                    skipped += 1
+                    continue
                 }
+                commitOriginalAndEnqueue(image: image, jpegBytes: nil)
             }
+            if skipped > 0 { self?.status("Import skipped \(skipped) unreadable photos.") }
         }
-        next(0)
     }
 }

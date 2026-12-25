@@ -43,20 +43,6 @@ enum MultiExposureOCREvaluator {
         var reviewReasons: Set<String>
     }
 
-    static func evaluate(
-        baselineResult: OCRResult,
-        baselinePhotoRel: String,
-        bracketedResults: [(biasEV: Float, result: OCRResult, photoRel: String)],
-        baseRecord: BondRecord
-    ) -> EvaluationResult {
-        evaluateReadings(
-            baselineResult: baselineResult.record,
-            baselinePhotoRel: baselinePhotoRel,
-            bracketedResults: bracketedResults.map { ExposureReading(biasEV: $0.biasEV, record: $0.result.record, photoRel: $0.photoRel) },
-            baseRecord: baseRecord
-        )
-    }
-
     static func evaluateReadings(
         baselineResult: BondRecord,
         baselinePhotoRel: String,

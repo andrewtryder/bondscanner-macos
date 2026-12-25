@@ -81,7 +81,8 @@ echo "--> [3/4] Building staging application..."
 
 # 4. Tests
 if [ "$SKIP_TESTS" = false ]; then
-    echo "--> [4/4] Running test suite..."
+    echo "--> [4/4] Generating Xcode project and running test suite..."
+    xcodegen generate --spec "$ROOT/project.yml"
     RESULT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/bondscanner-xcresult.XXXXXX")"
     RESULT_BUNDLE="$RESULT_DIR/tests.xcresult"
     cleanup_results() { rm -rf "$RESULT_DIR"; }
