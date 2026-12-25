@@ -261,11 +261,12 @@ extension BondScannerApp {
     }
 
     func requestPhotograph(automatic: Bool, fallback: CGImage? = nil) {
+        guard !isCameraSwitching else { return }
         let requestedAt = Date().timeIntervalSince1970
         let mode = smartExposurePreferences.loadMode()
         let targetBiases = currentExposureCapabilities.targetExposureBiases(requestedMode: mode)
 
-        if targetBiases.count > 1, photoCaptureSupported, session != nil, session.isRunning, let camera = captureDevice {
+        if targetBiases.count > 1, photoCaptureSupported, !isCameraSwitching, let camera = captureDevice {
             // Multi-exposure Smart Exposure capture via tested ExposureBracketController
             guard let transaction = captureTransactionCoordinator.startTransaction(
                 automatic: automatic,
@@ -288,7 +289,7 @@ extension BondScannerApp {
         }
 
         // Single photo capture (standard path)
-        if photoCaptureSupported, session != nil, session.isRunning {
+        if photoCaptureSupported, !isCameraSwitching {
             guard let transaction = captureTransactionCoordinator.startTransaction(
                 automatic: automatic,
                 targetBiases: [0.0],
@@ -298,13 +299,6 @@ extension BondScannerApp {
                 return
             }
             let settings = AVCapturePhotoSettings()
-            if #available(macOS 13.0, *) {
-                let max = photoOutput.maxPhotoDimensions
-                let supported = captureDevice?.activeFormat.supportedMaxPhotoDimensions ?? []
-                if max.width > 0, max.height > 0, photoDimension(max, isIn: supported) {
-                    settings.maxPhotoDimensions = max
-                }
-            }
             photoRequests[settings.uniqueID] = PhotoRequestInfo(
                 transactionId: transaction.id,
                 sessionGeneration: transaction.sessionGeneration,
@@ -321,7 +315,7 @@ extension BondScannerApp {
             }
             let waiting = ocrPending.count + (ocrBusy ? 1 : 0)
             ScanLog.shared.write("photograph requested mode=\(automatic ? "auto" : "manual") via=photoOutput ocr_queue=\(waiting)")
-            photoOutput.capturePhoto(with: settings, delegate: self)
+            cameraController.capture(settings, generation: cameraSessionGeneration)
             if !automatic {
                 status(waiting > 0
                     ? "Capturing photograph… (\(waiting) still being read)."
@@ -360,15 +354,8 @@ extension BondScannerApp {
             return
         }
 
-        if photoCaptureSupported, session != nil, session.isRunning {
+        if photoCaptureSupported, !isCameraSwitching {
             let settings = AVCapturePhotoSettings()
-            if #available(macOS 13.0, *) {
-                let max = photoOutput.maxPhotoDimensions
-                let supported = captureDevice?.activeFormat.supportedMaxPhotoDimensions ?? []
-                if max.width > 0, max.height > 0, photoDimension(max, isIn: supported) {
-                    settings.maxPhotoDimensions = max
-                }
-            }
             photoRequests[settings.uniqueID] = PhotoRequestInfo(
                 transactionId: transaction.id,
                 sessionGeneration: transaction.sessionGeneration,
@@ -378,7 +365,7 @@ extension BondScannerApp {
                 biasEV: biasEV,
                 completion: completion
             )
-            photoOutput.capturePhoto(with: settings, delegate: self)
+            cameraController.capture(settings, generation: cameraSessionGeneration)
             return
         }
 
@@ -409,7 +396,7 @@ extension BondScannerApp {
             device: camera,
             capabilities: currentExposureCapabilities,
             settlingTimeout: exposureBracketController.timeoutSeconds,
-            workQueue: cameraQueue
+            workQueue: cameraController.cameraQueue
         ) { [weak self] bias, done in
             DispatchQueue.main.async {
                 guard let self = self else {

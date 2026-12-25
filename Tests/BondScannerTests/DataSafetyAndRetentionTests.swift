@@ -422,6 +422,7 @@ final class DataSafetyAndRetentionTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: customLogURL.path))
     }
 
+    @MainActor
     func testApplicationLifecycleDoesNotTouchProduction() {
         let fakeProdRoot = tempDir.appendingPathComponent("fake_prod_lifecycle", isDirectory: true)
         StorageConfiguration.shared.setCustomProductionRoot(fakeProdRoot)
@@ -542,6 +543,7 @@ final class DataSafetyAndRetentionTests: XCTestCase {
         XCTAssertEqual(loaded?.associatedPhotos, [relPhoto2])
     }
 
+    @MainActor
     func testManualDuplicateMergePreservesAllPhotographs() throws {
         let (_, relPhoto1) = createDummyImageFile(named: "target.jpg")
         let (_, relPhoto2) = createDummyImageFile(named: "dup.jpg")

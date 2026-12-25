@@ -146,19 +146,13 @@ enum WebcamResolver {
 
     /// Categorizes an AVFoundation AVCaptureDevice.
     static func categorize(device: AVCaptureDevice) -> WebcamCategory {
-        var isContinuity = false
-        if #available(macOS 14.0, *) {
-            if device.deviceType == .continuityCamera {
-                isContinuity = true
-            }
-        }
         return categorize(
             localizedName: device.localizedName,
             modelID: device.modelID,
             manufacturer: device.manufacturer,
             transportType: device.transportType,
             isBuiltInDeviceType: device.deviceType == .builtInWideAngleCamera,
-            isContinuityDeviceType: isContinuity
+            isContinuityDeviceType: device.deviceType == .continuityCamera
         )
     }
 

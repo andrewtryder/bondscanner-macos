@@ -18,7 +18,8 @@ enum CollectionStartupCancelled: Error {
     case cancelled
 }
 
-final class BondScannerApp: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSampleBufferDelegate, AVCapturePhotoCaptureDelegate {
+@MainActor
+final class BondScannerApp: NSObject, NSApplicationDelegate {
     /// Explicit hosted-test guard. This is evaluated before any production path,
     /// including database initialization, logging, exports, and camera setup.
     let isTestMode = ProcessInfo.processInfo.environment["BONDSCANNER_TEST_MODE"] == "1"
@@ -46,7 +47,6 @@ final class BondScannerApp: NSObject, NSApplicationDelegate, AVCaptureVideoDataO
     var focusLabel: NSTextField!
     var focusInfo = "Focus: awaiting camera"
     var captureDevice: AVCaptureDevice?
-    var currentDeviceInput: AVCaptureDeviceInput?
     var currentExposureCapabilities: CameraHardwareExposureCapabilities = .inspect(device: nil)
     var webcamPreferences = WebcamPreferences()
     var smartExposurePreferences = SmartExposurePreferences()
@@ -68,29 +68,18 @@ final class BondScannerApp: NSObject, NSApplicationDelegate, AVCaptureVideoDataO
     var huntHits = 0
     var noBondChecks = 0
     var lastDiagnosticAt: TimeInterval = 0
-    var lastVideoLogAt: TimeInterval = 0
-    var session: AVCaptureSession!
-    var photoOutput: AVCapturePhotoOutput!
+    lazy var cameraController = CameraSessionController { [weak self] event in
+        self?.handleCameraEvent(event)
+    }
+
+    var discoveryTask: Task<Void, Never>?
     var photoCaptureSupported = false
-    var chosenFormatWidth = 0
-    var chosenFormatHeight = 0
-    var chosenFormatSubtype = ""
-    var chosenDeviceFormat: AVCaptureDevice.Format?
-    var videoDataOutput: AVCaptureVideoDataOutput?
-    var deliveredFrameLogged = false
-    var resolutionSettled = false
-    var didReassertFormat = false
-    var didTryHigherFormat = false
     var latestImage: CGImage?
     var records: [BondRecord] = []
     var isProcessing = false
     var automatic = true
     var fastScanEnabled = true
     var lockedAfterCapture = false
-    var frameAnalysisInterval: TimeInterval {
-        fastScanEnabled ? 0.25 : 0.55
-    }
-
     var textHuntInterval: TimeInterval {
         fastScanEnabled ? 0.75 : 1.40
     }
@@ -123,9 +112,7 @@ final class BondScannerApp: NSObject, NSApplicationDelegate, AVCaptureVideoDataO
     var emptyFrames = 0
     var priorRect: CGRect?
     var stableFrames = 0
-    var lastAnalyzeAt: TimeInterval = 0
     var keyMonitor: Any?
-    let cameraQueue = DispatchQueue(label: "bondscanner.camera", qos: .userInitiated)
     let analysisQueue = DispatchQueue(label: "bondscanner.analysis", qos: .userInitiated)
     let ocrQueue = DispatchQueue(label: "bondscanner.ocr", qos: .userInitiated)
     let saveQueue = DispatchQueue(label: "bondscanner.save", qos: .userInitiated)
@@ -242,8 +229,6 @@ final class BondScannerApp: NSObject, NSApplicationDelegate, AVCaptureVideoDataO
                     try preferences.save(state)
                 }
             }
-            session = AVCaptureSession()
-            photoOutput = AVCapturePhotoOutput()
             didStartCollection = true
         } catch let err as DatabaseError {
             switch err {
@@ -304,7 +289,8 @@ final class BondScannerApp: NSObject, NSApplicationDelegate, AVCaptureVideoDataO
         }
         ScanLog.shared.write("app quit")
         flushAutomaticExports(records: records)
-        session.stopRunning()
+        discoveryTask?.cancel()
+        cameraController.stop()
         if let keyMonitor = keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
         }
@@ -547,7 +533,7 @@ final class BondScannerApp: NSObject, NSApplicationDelegate, AVCaptureVideoDataO
 
         preview = PreviewView(frame: .zero)
         preview.translatesAutoresizingMaskIntoConstraints = false
-        preview.videoLayer.session = session
+        preview.videoLayer.session = cameraController.session
         preview.onAutoContrastChanged = { [weak self] enabled in self?.setAutoContrast(enabled: enabled) }
         preview.onManualAdjustmentsChanged = { [weak self] contrast, brightness in self?.applyManualContrastBrightness(contrast: contrast, brightness: brightness) }
         preview.onFocusSliderChanged = { [weak self] position in self?.applyManualFocusPosition(position) }
@@ -664,6 +650,7 @@ final class BondScannerApp: NSObject, NSApplicationDelegate, AVCaptureVideoDataO
 
     @objc func toggleFastScan() {
         fastScanEnabled.toggle()
+        cameraController.update(fast: fastScanEnabled)
         fastButton.state = fastScanEnabled ? .on : .off
         ScanLog.shared.write("fast scan toggled to \(fastScanEnabled)")
         status(fastScanEnabled
